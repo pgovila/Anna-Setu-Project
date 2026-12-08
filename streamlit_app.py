@@ -6,10 +6,18 @@ Covers Dual Tracks: Track A (Rule-based safety engine + keyword retriever) + Tra
 
 import streamlit as st
 import pandas as pd
+import altair as alt
 import base64
 import os
 from datetime import datetime
 from rag.pipeline import AnnaSetuRAGPipeline
+from analytics_engine import (
+    DINING_HALL_CONFIG,
+    generate_synthetic_campus_dataset,
+    train_turnout_ml_model,
+    detect_plate_waste_anomalies,
+    compute_correlation_matrix,
+)
 from i18n import (
     LANG_CODES,
     LANG_LABELS,
@@ -598,6 +606,29 @@ button[kind="primary"]:hover {
     font-weight: 600 !important;
 }
 
+/* ── Multiselect tags & Download buttons ── */
+span[data-baseweb="tag"] {
+    background-color: #e8f5e9 !important;
+    border: 1px solid #1a7a3c !important;
+    color: #0d4a22 !important;
+    border-radius: 999px !important;
+}
+span[data-baseweb="tag"] span,
+span[data-baseweb="tag"] svg {
+    color: #0d4a22 !important;
+    fill: #0d4a22 !important;
+}
+.stDownloadButton button {
+    background-color: #ffffff !important;
+    border: 1.5px solid #1a7a3c !important;
+    color: #0d4a22 !important;
+    border-radius: 999px !important;
+    font-weight: 700 !important;
+}
+.stDownloadButton button * {
+    color: #0d4a22 !important;
+}
+
 /* ── Sidebar ── */
 [data-testid="stSidebar"] { background: rgba(13,74,34,.92) !important; }
 [data-testid="stSidebar"] * { color: #ffffff !important; }
@@ -961,10 +992,10 @@ st.markdown(
 )
 
 # =============================================================================
-# FIVE TABS
+# SIX TABS
 # =============================================================================
 _tab_labels = t(lang, "tabs")
-tab1, tab2, tab3, tab4, tab5 = st.tabs(_tab_labels)
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(_tab_labels)
 
 # =============================================================================
 # TAB 1 - DONATE SURPLUS FOOD
@@ -1672,3 +1703,329 @@ with tab5:
         with st.container(border=True):
             st.markdown(t(lang, "t5_gate_hdr"))
             st.info(t(lang, "t5_gate_body"), icon="🔖")
+
+# =============================================================================
+# TAB 6 - DATA ANALYTICS & ML INSIGHTS (SYNTHETIC 90-DAY TELEMETRY)
+# =============================================================================
+@st.cache_data
+def _get_synthetic_df():
+    return generate_synthetic_campus_dataset(days=90, seed=42)
+
+@st.cache_data
+def _get_ml_results(df_slice: pd.DataFrame):
+    return train_turnout_ml_model(df_slice)
+
+with tab6:
+    st.markdown(f"""
+<div class="section-card" style="background:#eef7f0;border-left:4px solid #1a7a3c;">
+  {t(lang, "t6_howto")}
+</div>
+""", unsafe_allow_html=True)
+
+    raw_df = _get_synthetic_df()
+
+    # Interactive filter bar
+    st.markdown(f'<div class="step-pill">{t(lang, "t6_filters_hdr")}</div>', unsafe_allow_html=True)
+    with st.container(border=True):
+        fc1, fc2, fc3, fc4 = st.columns([1.4, 1.2, 1.0, 1.0])
+        with fc1:
+            all_halls = list(DINING_HALL_CONFIG.keys())
+            sel_halls = st.multiselect(
+                t(lang, "t6_f_hall"),
+                options=all_halls,
+                default=all_halls,
+                key="t6_halls_ms",
+            )
+        with fc2:
+            all_meals = ["Breakfast", "Lunch", "Dinner"]
+            sel_meals = st.multiselect(
+                t(lang, "t6_f_meal"),
+                options=all_meals,
+                default=all_meals,
+                format_func=lambda m: t_opt(lang, "opt_meals", m),
+                key="t6_meals_ms",
+            )
+        with fc3:
+            lookback_days = st.slider(
+                t(lang, "t6_f_days"),
+                min_value=15, max_value=90, value=90, step=5,
+                key="t6_days_sl",
+            )
+        with fc4:
+            z_thresh = st.slider(
+                t(lang, "t6_f_z"),
+                min_value=1.5, max_value=3.0, value=2.0, step=0.1,
+                key="t6_z_sl",
+            )
+
+    if not sel_halls:
+        sel_halls = list(DINING_HALL_CONFIG.keys())
+    if not sel_meals:
+        sel_meals = ["Breakfast", "Lunch", "Dinner"]
+
+    cutoff_date = raw_df["date"].max() - pd.Timedelta(days=lookback_days - 1)
+    fdf = raw_df[
+        (raw_df["dining_hall"].isin(sel_halls))
+        & (raw_df["meal_type"].isin(sel_meals))
+        & (raw_df["date"] >= cutoff_date)
+    ].copy()
+
+    # CSV export + top KPI strip
+    dl_col, _sp = st.columns([1.6, 3.4])
+    with dl_col:
+        st.download_button(
+            t(lang, "t6_dl_csv"),
+            data=fdf.to_csv(index=False).encode("utf-8"),
+            file_name="anna_setu_synthetic_90d_telemetry.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+
+    ml_res = _get_ml_results(fdf)
+    r2_disp = f"{ml_res['r2']:.3f}" if ml_res.get("ok") else "N/A"
+
+    tk1, tk2, tk3, tk4, tk5 = st.columns(5)
+    tk1.metric(t(lang, "t6_kpi_records"), f"{len(fdf):,}")
+    tk2.metric(t(lang, "t6_kpi_rescued"), f"{fdf['rescued_food_kg'].sum():,.1f} kg")
+    tk3.metric(t(lang, "t6_kpi_compost"), f"{fdf['dry_biomass_kg'].sum():,.1f} kg")
+    tk4.metric(t(lang, "t6_kpi_co2"),     f"{fdf['co2e_avoided_kg'].sum():,.1f} kg")
+    tk5.metric(t(lang, "t6_kpi_r2"),      r2_disp)
+
+    st.write("---")
+
+    # 1. Supply, Turnout & Surplus Diversion Trends
+    st.markdown(f"#### {t(lang, 't6_sec_trends')}")
+    st.caption(t(lang, "t6_sec_trends_cap"))
+
+    daily_agg = (
+        fdf.groupby("date", as_index=False)
+        .agg(
+            Prepared=("prepared_portions", "sum"),
+            Turnout=("actual_turnout", "sum"),
+            Donated=("donated_portions", "sum"),
+        )
+        .melt(id_vars="date", var_name="Series", value_name="Portions")
+    )
+    trend_chart = (
+        alt.Chart(daily_agg)
+        .mark_line(strokeWidth=2.5)
+        .encode(
+            x=alt.X("date:T", title="Date"),
+            y=alt.Y("Portions:Q", title="Daily Portions"),
+            color=alt.Color(
+                "Series:N",
+                scale=alt.Scale(
+                    domain=["Prepared", "Turnout", "Donated"],
+                    range=["#f5a623", "#1a7a3c", "#1565c0"],
+                ),
+            ),
+            tooltip=["date:T", "Series:N", "Portions:Q"],
+        )
+        .properties(height=310)
+        .interactive()
+    )
+    st.altair_chart(trend_chart, use_container_width=True)
+
+    st.write("---")
+
+    # 2. Live Scikit-Learn ML Turnout Regression & Feature Importance
+    st.markdown(f"#### {t(lang, 't6_sec_ml')}")
+    st.caption(t(lang, "t6_sec_ml_cap"))
+
+    if ml_res.get("ok"):
+        mm1, mm2, mm3, mm4 = st.columns(4)
+        mm1.metric(t(lang, "t6_ml_r2"),   f"{ml_res['r2']:.4f}")
+        mm2.metric(t(lang, "t6_ml_mae"),  f"{ml_res['mae']:.1f}")
+        mm3.metric(t(lang, "t6_ml_rmse"), f"{ml_res['rmse']:.1f}")
+        mm4.metric(t(lang, "t6_ml_mape"), f"{ml_res['mape']:.2f}%")
+
+        ml_c1, ml_c2 = st.columns(2, gap="large")
+        with ml_c1:
+            st.markdown(f"**{t(lang, 't6_ml_scatter')}**")
+            eval_df = ml_res["eval_df"]
+            min_v = float(min(eval_df["Actual Turnout"].min(), eval_df["Predicted Turnout"].min()))
+            max_v = float(max(eval_df["Actual Turnout"].max(), eval_df["Predicted Turnout"].max()))
+            diag_df = pd.DataFrame({"x": [min_v, max_v], "y": [min_v, max_v]})
+            scatter = (
+                alt.Chart(eval_df)
+                .mark_circle(size=55, opacity=0.72)
+                .encode(
+                    x=alt.X("Actual Turnout:Q", title="Actual Turnout (Test Set)"),
+                    y=alt.Y("Predicted Turnout:Q", title="ML Predicted Turnout"),
+                    color=alt.Color("Meal:N", scale=alt.Scale(range=["#1a7a3c", "#f5a623", "#1565c0"])),
+                    tooltip=["Dining Hall:N", "Meal:N", "Actual Turnout:Q", "Predicted Turnout:Q", "Residual:Q"],
+                )
+            )
+            diag_line = (
+                alt.Chart(diag_df)
+                .mark_line(strokeDash=[5, 5], color="#b71c1c", strokeWidth=2)
+                .encode(x="x:Q", y="y:Q")
+            )
+            st.altair_chart((scatter + diag_line).properties(height=300).interactive(), use_container_width=True)
+
+        with ml_c2:
+            st.markdown(f"**{t(lang, 't6_ml_imp')}**")
+            imp_df = ml_res["importance_df"]
+            imp_chart = (
+                alt.Chart(imp_df)
+                .mark_bar(cornerRadiusTopRight=6, cornerRadiusBottomRight=6)
+                .encode(
+                    x=alt.X("Importance:Q", title="Relative Importance (%)"),
+                    y=alt.Y("Feature:N", sort="-x", title=""),
+                    color=alt.Color("Importance:Q", scale=alt.Scale(scheme="greens"), legend=None),
+                    tooltip=["Feature:N", "Importance:Q"],
+                )
+                .properties(height=300)
+            )
+            st.altair_chart(imp_chart, use_container_width=True)
+
+        # Interactive What-If ML Inference Sandbox
+        with st.expander(t(lang, "t6_ml_whatif"), expanded=True):
+            wc1, wc2, wc3, wc4, wc5, wc6 = st.columns(6)
+            with wc1:
+                w_hall = st.selectbox("Hall", list(DINING_HALL_CONFIG.keys()), key="t6_w_hall")
+            with wc2:
+                w_meal = st.selectbox("Meal", ["Lunch", "Dinner", "Breakfast"], key="t6_w_meal")
+            with wc3:
+                w_dow = st.selectbox("Day", DAY_KEYS, index=2, key="t6_w_dow")
+            with wc4:
+                w_acad = st.selectbox("Term", ["Regular Term", "Exam Week", "Post-Exam", "Weekend"], key="t6_w_acad")
+            with wc5:
+                w_weath = st.selectbox("Weather", ["Clear", "Hot", "Monsoon Rain", "Cool"], key="t6_w_weath")
+            with wc6:
+                w_temp = st.number_input("Temp (C)", min_value=5.0, max_value=48.0, value=26.0, step=1.0, key="t6_w_temp")
+
+            w_enrolled = DINING_HALL_CONFIG[w_hall]["enrolled"]
+            w_input = pd.DataFrame([{
+                "dining_hall": w_hall,
+                "meal_type": w_meal,
+                "day_of_week": w_dow,
+                "academic_period": w_acad,
+                "weather": w_weath,
+                "temp_c": float(w_temp),
+                "enrolled_diners": w_enrolled,
+            }])
+            ml_pred_turnout = int(round(float(ml_res["model"].predict(w_input)[0])))
+            ml_prep = int(round(ml_pred_turnout * 1.05))
+            naive_prep = int(round(w_enrolled * 1.10))
+            st.success(t(lang, "t6_ml_whatif_res").format(pred=ml_pred_turnout, prep=ml_prep, naive=naive_prep))
+    else:
+        st.warning(ml_res.get("error", "Insufficient records for ML training."))
+
+    st.write("---")
+
+    # 3. Statistical Plate-Waste Anomaly Detection & 4. Thermal Danger Zone
+    an_col, rk_col = st.columns(2, gap="large")
+
+    with an_col:
+        st.markdown(f"#### {t(lang, 't6_sec_anom')}")
+        st.caption(t(lang, "t6_sec_anom_cap").format(z=z_thresh))
+        anom_df = detect_plate_waste_anomalies(fdf, z_threshold=z_thresh)
+        spikes = anom_df[anom_df["status"] == "Anomaly Spike"]
+        st.info(
+            t(lang, "t6_anom_found").format(
+                count=len(spikes),
+                ucl=float(anom_df["upper_control_g"].iloc[0]),
+                mean=float(anom_df["mean_g"].iloc[0]),
+            )
+        )
+        base_line = alt.Chart(anom_df).mark_line(color="#1a7a3c", strokeWidth=2).encode(
+            x=alt.X("date:T", title="Date"),
+            y=alt.Y("avg_waste_g:Q", title="Avg Plate Waste (g/diner)"),
+        )
+        ucl_rule = alt.Chart(anom_df).mark_rule(color="#c62828", strokeDash=[5, 4], strokeWidth=1.8).encode(
+            y="upper_control_g:Q"
+        )
+        pts = alt.Chart(anom_df).mark_circle(size=65).encode(
+            x="date:T",
+            y="avg_waste_g:Q",
+            color=alt.Color(
+                "status:N",
+                scale=alt.Scale(domain=["Normal", "Anomaly Spike"], range=["#2a9d50", "#c62828"]),
+            ),
+            tooltip=["date:T", "avg_waste_g:Q", "z_score:Q", "status:N"],
+        )
+        st.altair_chart((base_line + ucl_rule + pts).properties(height=300).interactive(), use_container_width=True)
+
+    with rk_col:
+        st.markdown(f"#### {t(lang, 't6_sec_risk')}")
+        st.caption(t(lang, "t6_sec_risk_cap"))
+        surplus_df = fdf[fdf["surplus_portions"] > 0].copy()
+        dz_band = pd.DataFrame({"y1": [5.0], "y2": [65.0]})
+        band = alt.Chart(dz_band).mark_rect(opacity=0.14, color="#f5a623").encode(
+            y=alt.Y("y1:Q", title="Holding Temp (C)"),
+            y2="y2:Q",
+        )
+        dots = alt.Chart(surplus_df).mark_circle(size=45, opacity=0.72).encode(
+            x=alt.X("elapsed_mins:Q", title="Elapsed Holding Time (min)"),
+            y=alt.Y("holding_temp_c:Q", title="Holding Temp (C)"),
+            color=alt.Color(
+                "fssai_status:N",
+                scale=alt.Scale(
+                    domain=["Safe", "Urgent", "Rejected"],
+                    range=["#1a7a3c", "#f59e0b", "#c62828"],
+                ),
+            ),
+            tooltip=["date_str:N", "dining_hall:N", "meal_type:N", "elapsed_mins:Q", "holding_temp_c:Q", "fssai_status:N"],
+        )
+        rule_150 = alt.Chart(pd.DataFrame({"x": [150]})).mark_rule(color="#e65100", strokeDash=[4, 4]).encode(x="x:Q")
+        rule_240 = alt.Chart(pd.DataFrame({"x": [240]})).mark_rule(color="#b71c1c", strokeDash=[6, 3]).encode(x="x:Q")
+        st.altair_chart((band + dots + rule_150 + rule_240).properties(height=300).interactive(), use_container_width=True)
+
+    st.write("---")
+
+    # 5. Hall Benchmarking & Correlation Heatmap
+    st.markdown(f"#### {t(lang, 't6_sec_corr')}")
+    hc1, hc2 = st.columns(2, gap="large")
+
+    with hc1:
+        st.markdown(f"**{t(lang, 't6_hall_bar_title')}**")
+        hall_summary = (
+            fdf.groupby("dining_hall", as_index=False)
+            .agg(
+                Avg_Plate_Waste_g=("plate_waste_g_per_diner", "mean"),
+                Donated_Portions=("donated_portions", "sum"),
+            )
+        )
+        hall_summary["Avg_Plate_Waste_g"] = hall_summary["Avg_Plate_Waste_g"].round(1)
+        bar_c = (
+            alt.Chart(hall_summary)
+            .mark_bar(cornerRadiusTopLeft=8, cornerRadiusTopRight=8)
+            .encode(
+                x=alt.X("dining_hall:N", title="Dining Hall", axis=alt.Axis(labelAngle=-15)),
+                y=alt.Y("Avg_Plate_Waste_g:Q", title="Avg Plate Waste (g/diner)"),
+                color=alt.Color("Donated_Portions:Q", scale=alt.Scale(scheme="greens"), title="Donated"),
+                tooltip=["dining_hall:N", "Avg_Plate_Waste_g:Q", "Donated_Portions:Q"],
+            )
+            .properties(height=300)
+        )
+        st.altair_chart(bar_c, use_container_width=True)
+
+    with hc2:
+        st.markdown(f"**{t(lang, 't6_corr_title')}**")
+        corr_long = compute_correlation_matrix(fdf)
+        heatmap = (
+            alt.Chart(corr_long)
+            .mark_rect()
+            .encode(
+                x=alt.X("Variable X:N", title=""),
+                y=alt.Y("Variable Y:N", title=""),
+                color=alt.Color(
+                    "Correlation:Q",
+                    scale=alt.Scale(domain=[-1, 0, 1], range=["#c62828", "#f8fafc", "#1a7a3c"]),
+                ),
+                tooltip=["Variable X:N", "Variable Y:N", "Correlation:Q"],
+            )
+        )
+        text_labels = heatmap.mark_text(baseline="middle", fontSize=11, fontWeight="bold").encode(
+            text=alt.Text("Correlation:Q", format=".2f"),
+            color=alt.condition(
+                "datum.Correlation > 0.5 || datum.Correlation < -0.5",
+                alt.value("#ffffff"),
+                alt.value("#1a1a1a"),
+            ),
+        )
+        st.altair_chart((heatmap + text_labels).properties(height=300), use_container_width=True)
+
+    with st.expander(t(lang, "t6_raw_exp"), expanded=False):
+        st.dataframe(fdf.head(50), use_container_width=True, hide_index=True)
