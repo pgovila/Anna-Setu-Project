@@ -34,3 +34,7 @@ Innovators Mentorship/
 Internship Submission/
 Prompt Planet AI Hackathon/
 .bob/
+
+# Runtime SQLite Telemetry DB
+*.db
+telemetry.db*

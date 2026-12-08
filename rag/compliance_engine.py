@@ -115,7 +115,8 @@ class FoodComplianceEngine:
         measured_temp_celsius: Optional[float] = None,
         origin_zone: int = 4,
         dest_zone: int = 1,
-        shelter_name: str = "Rain Basera Charbagh"
+        shelter_name: str = "Rain Basera Charbagh",
+        handling_state: str = "back_kitchen"
     ) -> Dict[str, Any]:
         """
         Executes end-to-end regulatory compliance assessment.
@@ -224,12 +225,20 @@ class FoodComplianceEngine:
         #     redistribution guidance; treat as an engineering estimate pending operator verification.
         if effective_storage == "ambient":
             max_allowed_minutes = profile["ambient_max_minutes"]
+            safe_dispatch_limit = profile["ambient_safe_dispatch"]
         elif effective_storage == "hot_holding":
             # Engineering assumption: +90 min extension for verified >=65°C active hot-holding.
             max_allowed_minutes = profile["ambient_max_minutes"] + 90
+            safe_dispatch_limit = profile["ambient_safe_dispatch"] + 60
         else:  # refrigerated
             # Engineering assumption: 24-hour window for verified <=5°C cold storage.
             max_allowed_minutes = 1440
+            safe_dispatch_limit = 1260  # Urgent in the last 3 hours of the 24h cold window
+
+        # Buffet-line exposure applies stricter ceiling due to repeated airborne/utensil contact.
+        if handling_state == "buffet_line" and not profile["prohibited"]:
+            max_allowed_minutes = min(max_allowed_minutes, 120)
+            safe_dispatch_limit = min(safe_dispatch_limit, 60)
 
         safe_until_dt = dt_prepared + timedelta(minutes=max_allowed_minutes)
 
@@ -280,7 +289,7 @@ class FoodComplianceEngine:
                 f"Condemned per FSSAI Reg 4(2) & LNN By-Law Sec 18."
             )
 
-        elif total_projected_exposure > profile["ambient_safe_dispatch"]:
+        elif total_projected_exposure > safe_dispatch_limit:
             status = "COMPLIANT_URGENT"
             verdict_badge = "🟡 COMPLIANT (URGENT DISPATCH MANDATED)"
             governing_clause = "FSSAI-REG-4-2"
@@ -365,6 +374,7 @@ class FoodComplianceEngine:
                 "category": profile["name"],
                 "storage_condition": effective_storage,
                 "stated_storage_condition": storage_condition,
+                "handling_state": handling_state,
                 "measured_temp_celsius": measured_temp_celsius,
                 "origin_zone": origin_zone,
                 "dest_zone": dest_zone,

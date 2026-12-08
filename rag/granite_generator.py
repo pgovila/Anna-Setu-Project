@@ -4,6 +4,8 @@ Synthesizes compliance check results, retrieved statutory clauses,
 and logistics metadata into broadcast notifications and audit manifests.
 """
 
+import json
+import urllib.request
 from typing import Dict, Any, Optional, List
 
 
@@ -96,34 +98,37 @@ class TemplateAlertCompiler:
 
         manifest = (
             "======================================================================\n"
-            "   ANNA-SETU OFFICIAL SURPLUS FOOD COMPLIANCE MANIFEST (FORM B)\n"
-            "   In Accordance with FSSAI Surplus Regulations 2019 & LNN SWM By-Laws\n"
+            "   ANNA-SETU OFFICIAL SURPLUS FOOD HANDOVER REGISTER (SCHEDULE II)\n"
+            "   Food Safety & Standards (Recovery & Distribution of Surplus Food) 2019\n"
             "======================================================================\n\n"
-            f"BATCH STATUS:        {eval_result['badge']}\n"
+            f"BATCH STATUS:          {eval_result['badge']}\n"
+            "BATCH NUMBER:          [AUTO-ASSIGNED ON GATE PASS / ENTER LOT #]\n"
             f"{facility_line}"
             f"{meal_line}"
-            f"FOOD ITEM:           {params['item']} ({params['category']})\n"
-            f"QUANTITY / SERVINGS: {int(params['servings'])} Portions\n"
-            f"STORAGE CONDITION:   {params['storage_condition'].upper()}\n"
+            f"PRODUCT / FOOD ITEM:   {params['item']} ({params['category']})\n"
+            f"HANDLING STATE:        {params.get('handling_state', 'back_kitchen').upper()}\n"
+            f"QUANTITY / SERVINGS:   {int(params['servings'])} Portions (~{int(params['servings'])*0.35:.1f} kg)\n"
+            f"STORAGE CONDITION:     {params['storage_condition'].upper()}\n"
             f"{temp_str}"
-            f"PREPARATION TIME:    {timeline['time_prepared']} IST\n"
-            f"VERIFICATION TIME:   {timeline['assessment_time']} IST (Elapsed: {timeline['elapsed_minutes']} mins)\n"
-            f"TRANSIT ESTIMATE:    {timeline['transit_minutes']} mins (Corridor: Zone {params['origin_zone']} -> Zone {params['dest_zone']})\n"
-            f"SAFE CONSUME-BY:     {timeline['safe_pickup_by']} IST\n"
-            f"DISPATCH LOCATION:   {full_location}\n"
-            f"TARGET RECIPIENT:    {params['shelter']}\n\n"
-            "STATUTORY COMPLIANCE CITATIONS (RAG RETRIEVED):\n"
+            f"MFG / PREP TIME:       {timeline['time_prepared']} IST\n"
+            f"VERIFICATION TIME:     {timeline['assessment_time']} IST (Elapsed: {timeline['elapsed_minutes']} mins)\n"
+            f"TRANSIT ESTIMATE:      {timeline['transit_minutes']} mins (Corridor: Zone {params['origin_zone']} -> Zone {params['dest_zone']})\n"
+            f"BEST-BEFORE / CONSUME: {timeline['safe_pickup_by']} IST\n"
+            f"DISPATCH LOCATION:     {full_location}\n"
+            f"DISTRIBUTION ORG:      {params['shelter']}\n"
+            "RECIPIENT FSSAI REG:   _________________________ (Confirm before dispatch)\n\n"
+            "STATUTORY COMPLIANCE CITATIONS (RETRIEVED):\n"
             f"{clauses_str}\n"
             "OPERATIONAL DIRECTIVE:\n"
-            f"Compliance Note:     {eval_result['compliance_note']}\n"
-            f"LNN Municipal Action: {eval_result['lnn_action']}\n\n"
-            "LEGAL INDEMNITY (GOOD SAMARITAN CLAUSE):\n"
-            "This donation is made in good faith in strict compliance with FSSAI Surplus Food\n"
-            "Regulations 2019 Regulation 4(5) and Section 7. The donor is indemnified against civil\n"
-            "and criminal liability once handed over within verified thermal and time thresholds.\n"
+            f"Compliance Note:       {eval_result['compliance_note']}\n"
+            f"LNN Municipal Action:  {eval_result['lnn_action']}\n\n"
+            "FBO ACCOUNTABILITY NOTICE (SCHEDULE II COMPLIANCE):\n"
+            "This record supports, and does not replace, the Food Business Operator's\n"
+            "Food Safety Management System (FSMS). The mess manager remains accountable\n"
+            "for hygiene checks, temperature logging, and recipient FSSAI verification.\n"
             "======================================================================\n"
             "DISPATCH SIGN-OFF: ___________________    RECIPIENT SIGN-OFF: ___________________\n"
-            "Mess Manager, Anna-Setu Campus Hub         Verified Shelter / NGO Coordinator\n"
+            "Mess Manager (Donor FBO)                  Verified Shelter / NGO Coordinator\n"
             "======================================================================"
         )
         return manifest
@@ -210,6 +215,58 @@ class TemplateAlertCompiler:
             "citations": citations,
             "confidence_score": top_score
         }
+
+    def synthesize_llm_qa(
+        self,
+        query: str,
+        retrieved_rules: list,
+        api_url: str,
+        api_key: str,
+        model_id: str = "ibm/granite-3-8b-instruct",
+    ) -> Optional[str]:
+        """
+        Optional live LLM synthesis over retrieved FSSAI/LNN clauses using an OpenAI-compatible
+        chat completions endpoint (e.g. IBM watsonx / Granite or OpenAI gateway).
+        Returns None cleanly on error so deterministic template fallback takes over.
+        """
+        if not api_url or not api_key or not retrieved_rules:
+            return None
+        context = "\n".join(
+            f"[{r.get('id')}] {r.get('clause')}: {r.get('text')}" for r in retrieved_rules
+        )
+        payload = {
+            "model": model_id,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are Anna-Setu's food-safety assistant. Answer strictly from the provided "
+                        "FSSAI and Lucknow Nagar Nigam clauses. Cite clause IDs verbatim and never invent limits."
+                    ),
+                },
+                {"role": "user", "content": f"Question: {query}\n\nRetrieved Clauses:\n{context}"},
+            ],
+            "temperature": 0.1,
+            "max_tokens": 350,
+        }
+        try:
+            req = urllib.request.Request(
+                api_url.strip(),
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {api_key.strip()}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            choices = data.get("choices") or []
+            if choices and "message" in choices[0]:
+                return str(choices[0]["message"].get("content", "")).strip() or None
+        except Exception:
+            return None
+        return None
 
 
 # Back-compat alias so code that still imports GraniteAlertCompiler works unchanged.

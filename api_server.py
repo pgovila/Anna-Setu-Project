@@ -11,6 +11,7 @@ from datetime import datetime
 import uvicorn
 
 from rag.pipeline import AnnaSetuRAGPipeline
+from telemetry_db import log_iot_event, fetch_recent_iot_events
 
 app = FastAPI(
     title="Anna-Setu IoT Gateway API",
@@ -115,6 +116,22 @@ def process_kiosk_telemetry(payload: KioskTelemetryPayload):
         "audit_manifest": res["audit_manifest"]
     }
     TELEMETRY_LOGS.append(log_entry)
+    log_iot_event({
+        "event_id": log_entry["event_id"],
+        "timestamp": log_entry["timestamp"],
+        "station_id": payload.station_id,
+        "supervisor_id": payload.supervisor_id,
+        "event_type": "surplus_intake",
+        "food_item": payload.food_item,
+        "weight_kg": payload.surplus_weight_kg,
+        "servings": estimated_servings,
+        "surface_temp_c": payload.surface_temp_c,
+        "status": eval_data["status"],
+        "badge": eval_data["badge"],
+        "water_litres": round(payload.surplus_weight_kg * 760.0, 1),
+        "co2e_grams": round(payload.surplus_weight_kg * 1900.0, 0),
+        "dry_biomass_grams": round(payload.surplus_weight_kg * 150.0, 1),
+    })
 
     return {
         "status": eval_data["status"],
@@ -130,10 +147,11 @@ def process_kiosk_telemetry(payload: KioskTelemetryPayload):
 
 @app.get("/api/iot/logs")
 def get_telemetry_logs():
-    """Returns audit log of all physical intake events captured by Track B kiosks."""
+    """Returns persistent SQLite audit log of all physical intake events captured by Track B kiosks."""
+    db_events = fetch_recent_iot_events(limit=50)
     return {
-        "total_events": len(TELEMETRY_LOGS),
-        "events": TELEMETRY_LOGS
+        "total_events": len(db_events),
+        "events": db_events
     }
 
 

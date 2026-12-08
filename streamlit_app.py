@@ -7,12 +7,13 @@ Covers Dual Tracks: Track A (Rule-based safety engine + keyword retriever) + Tra
 import streamlit as st
 import pandas as pd
 import altair as alt
+import pydeck as pdk
 import base64
 import json
 import os
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, time as dt_time
 from rag.pipeline import AnnaSetuRAGPipeline
 from analytics_engine import (
     DINING_HALL_CONFIG,
@@ -21,6 +22,8 @@ from analytics_engine import (
     detect_plate_waste_anomalies,
     compute_correlation_matrix,
 )
+from telemetry_db import log_iot_event, fetch_recent_iot_events
+from doc_generator import compute_batch_id, generate_gate_pass_qr, generate_schedule_ii_pdf
 from i18n import (
     LANG_CODES,
     LANG_LABELS,
@@ -32,6 +35,8 @@ from i18n import (
     HOSTEL_BLOCK_KEYS,
     QA_FILTER_KEYS,
     FACILITY_KEYS,
+    HANDLING_KEYS,
+    ROLE_KEYS,
     t,
     t_opt,
     bridge_query_to_english,
@@ -75,11 +80,14 @@ html { color-scheme: light !important; }
     background: radial-gradient(circle at 50% 0%, #ebf7ee 0%, #f4f9f5 55%, #edf6ef 100%) !important;
 }
 
-/* ── Streamlit Top-Right Header & Toolbar: transparent, let Streamlit handle icons ── */
+/* ── Streamlit Top-Right Header & Toolbar: frosted glass bar so scrolled banners never clash ── */
 [data-testid="stHeader"],
 header[data-testid="stHeader"],
 .stAppHeader {
-    background: transparent !important;
+    background: rgba(244, 249, 245, 0.90) !important;
+    backdrop-filter: blur(10px) !important;
+    -webkit-backdrop-filter: blur(10px) !important;
+    border-bottom: 1px solid rgba(26, 122, 60, 0.08) !important;
 }
 
 /* ── All layout blocks transparent so app bg shows through ── */
@@ -307,10 +315,10 @@ li[role="option"][aria-selected="true"] * {
 /* ── Hero banner ── */
 .hero-banner {
     background: linear-gradient(135deg, #0d4a22 0%, #1a7a3c 45%, #2a9d50 75%, #f5a623 100%);
-    border-radius: 24px;
-    padding: 32px 36px 28px;
+    border-radius: 22px;
+    padding: 20px 28px 18px;
     margin-bottom: 10px;
-    box-shadow: 0 4px 24px rgba(13,74,34,.40);
+    box-shadow: 0 4px 20px rgba(13,74,34,.32);
 }
 .hero-banner h1 { font-size: 28px; font-weight: 800; margin: 0 0 4px; color: #ffffff !important; }
 .hero-banner p  { font-size: 14px; opacity: .92; margin: 0; color: #ffffff !important; }
@@ -650,9 +658,18 @@ a[data-testid="stLinkButton-primary"] *,
     color: #ffffff !important;
 }
 
-/* ── Sidebar ── */
-[data-testid="stSidebar"] { background: rgba(13,74,34,.92) !important; }
-[data-testid="stSidebar"] * { color: #ffffff !important; }
+/* ── Sidebar: Crisp Light-Mint Workspace Chrome ── */
+[data-testid="stSidebar"] {
+    background: #f5fbf7 !important;
+    border-right: 1px solid #d5e8da !important;
+}
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] span,
+[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
+[data-testid="stSidebar"] [data-testid="stWidgetLabel"] span,
+[data-testid="stSidebar"] label {
+    color: #1a472a !important;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -667,9 +684,21 @@ if "lang" not in st.session_state:
 if "large_text" not in st.session_state:
     st.session_state.large_text = False
 
-# ── Top Multi-Lingual & Accessibility Control Bar ─────────────────────────────
-_top_c1, _top_c2, _top_c3 = st.columns([2.3, 1.9, 1.8])
-with _top_c1:
+if "role" not in st.session_state or st.session_state.role not in ROLE_KEYS:
+    st.session_state.role = "all"
+
+if "dispatch_log" not in st.session_state:
+    st.session_state.dispatch_log = []
+
+# ── Sidebar Workspace Controls & Live Session Ledger ─────────────────────────
+with st.sidebar:
+    st.markdown(
+        f'<div style="display:flex;align-items:center;gap:10px;padding:4px 0 10px;">'
+        f'<img src="{LOGO_B64}" style="width:36px;height:36px;border-radius:9px;object-fit:cover;" alt="Anna-Setu"/>'
+        f'<div><div style="font-size:16px;font-weight:800;color:#0d4a22;">Anna-Setu</div>'
+        f'<div style="font-size:11px;color:#3d6b4b;">1M1B · IBM SkillsBuild · AICTE</div></div></div>',
+        unsafe_allow_html=True,
+    )
     _selected_lang = st.selectbox(
         "🌐 Language / भाषा / ভাষা / भाषा / மொழி / Idioma",
         options=LANG_CODES,
@@ -685,10 +714,19 @@ with _top_c1:
             pass
         st.rerun()
 
-lang = st.session_state.lang
+    lang = st.session_state.lang
 
-with _top_c2:
-    st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+    _selected_role = st.selectbox(
+        t(lang, "role_lbl"),
+        options=ROLE_KEYS,
+        index=ROLE_KEYS.index(st.session_state.role),
+        format_func=lambda r: t_opt(lang, "opt_roles", r),
+        key="role_sb",
+    )
+    if _selected_role != st.session_state.role:
+        st.session_state.role = _selected_role
+        st.rerun()
+
     _lt = st.toggle(
         t(lang, "large_text_toggle"),
         value=st.session_state.large_text,
@@ -699,15 +737,23 @@ with _top_c2:
         st.session_state.large_text = _lt
         st.rerun()
 
-with _top_c3:
-    st.markdown(
-        '<div style="display:flex;align-items:center;justify-content:flex-end;padding-top:26px;">'
-        '<span style="background:#ffffff;border:1.5px solid #a8cfb0;border-radius:999px;'
-        'padding:6px 14px;font-size:12.5px;font-weight:700;color:#1a7a3c;'
-        'box-shadow:0 2px 6px rgba(13,74,34,.08);">'
-        f'🌐 {LANG_LABELS[lang]}</span></div>',
-        unsafe_allow_html=True,
+    st.divider()
+    st.markdown(f"**{t(lang, 'sidebar_stats_hdr')}**")
+    _log_rows = st.session_state.dispatch_log
+    _batches_cnt = len(_log_rows)
+    _approved_meals = sum(
+        r.get("servings", 0) for r in _log_rows
+        if r.get("status") in ("COMPLIANT_SAFE", "COMPLIANT_URGENT")
     )
+    _sc1, _sc2 = st.columns(2)
+    _sc1.metric(t(lang, "sidebar_batches"), _batches_cnt)
+    _sc2.metric(t(lang, "sidebar_rescued"), _approved_meals)
+
+    st.divider()
+    if st.button(t(lang, "restart_tutorial"), key="sidebar_restart_tutorial", help=t(lang, "restart_tutorial_help"), use_container_width=True):
+        st.session_state.tutorial_done = False
+        st.session_state.tutorial_step = 0
+        st.rerun()
 
 if st.session_state.large_text:
     st.markdown("""
@@ -965,18 +1011,18 @@ if not st.session_state.tutorial_done:
     st.stop()   # don't render app tabs while tutorial is showing
 
 # =============================================================================
-# HERO BANNER
+# HERO BANNER (COMPACT)
 # =============================================================================
 st.markdown(f"""
 <div class="hero-banner">
-  <div style="display:flex;align-items:center;gap:16px;">
+  <div style="display:flex;align-items:center;gap:14px;">
     <img src="{LOGO_B64}"
-         style="width:62px;height:62px;border-radius:14px;object-fit:cover;
+         style="width:54px;height:54px;border-radius:12px;object-fit:cover;
                 box-shadow:0 2px 10px rgba(0,0,0,.25);"
          alt="Anna-Setu Logo"/>
     <div>
-      <h1 style="color:#ffffff !important;font-size:28px;font-weight:800;margin:0 0 4px;">Anna-Setu</h1>
-      <p style="color:#ffffff !important;font-size:14px;opacity:.92;margin:0;">{t(lang, "hero_subtitle")}</p>
+      <h1 style="color:#ffffff !important;font-size:25px;font-weight:800;margin:0 0 2px;">Anna-Setu</h1>
+      <p style="color:#ffffff !important;font-size:13.5px;opacity:.92;margin:0;">{t(lang, "hero_subtitle")}</p>
       <span class="hero-tag">🌿 1M1B · IBM SkillsBuild · AICTE · Pankhuri Govila</span>
     </div>
   </div>
@@ -989,39 +1035,40 @@ st.markdown(f"""
 </div>
 """, unsafe_allow_html=True)
 
-# Restart tutorial + quick navigation bar
-restart_col, helper_col = st.columns([2.2, 3.8])
-with restart_col:
+# Compact active workspace / language / tutorial strip
+_bar_col1, _bar_col2 = st.columns([1.8, 4.2])
+with _bar_col1:
     st.markdown('<div class="restart-tutorial-container">', unsafe_allow_html=True)
     if st.button(t(lang, "restart_tutorial"), key="btn_restart_tutorial", help=t(lang, "restart_tutorial_help"), type="secondary"):
         st.session_state.tutorial_done = False
         st.session_state.tutorial_step = 0
         st.rerun()
     st.markdown('</div>', unsafe_allow_html=True)
-with helper_col:
-    st.markdown(f"""
-<div style="display:flex;align-items:center;height:100%;padding-top:6px;font-size:12.5px;color:#2e5939;">
-  <span>{t(lang, "quick_tip")}</span>
-</div>
-""", unsafe_allow_html=True)
+with _bar_col2:
+    _active_role_lbl = t_opt(lang, "opt_roles", st.session_state.role)
+    st.markdown(
+        f'<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;'
+        f'gap:8px;padding-top:6px;font-size:12.5px;color:#2e5939;">'
+        f'<span>{t(lang, "quick_tip")}</span>'
+        f'<span style="background:#ffffff;border:1px solid #a8cfb0;border-radius:999px;'
+        f'padding:3px 12px;font-size:11.5px;font-weight:700;color:#1a7a3c;">'
+        f'{_active_role_lbl} · 🌐 {LANG_LABELS[lang]}</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
 
-st.markdown(
-    f'<div style="background:#ffffff;border:1px solid #d0ebd6;border-radius:14px;'
-    f'padding:8px 16px;margin-top:8px;font-size:12.5px;color:#1a472a;">'
-    f'{t(lang, "nav_strip")}</div>',
-    unsafe_allow_html=True,
-)
-
-# =============================================================================
-# SIX TABS
-# =============================================================================
-_tab_labels = t(lang, "tabs")
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(_tab_labels)
+def _parse_hhmm_to_time(val, default_t=dt_time(12, 30)):
+    if isinstance(val, dt_time):
+        return val
+    try:
+        return datetime.strptime(str(val).strip(), "%H:%M").time()
+    except Exception:
+        return default_t
 
 # =============================================================================
 # TAB 1 - DONATE SURPLUS FOOD
 # =============================================================================
-with tab1:
+def _render_tab1():
     st.markdown(f"""
 <div class="section-card" style="background:#f1f8f1;border-left:4px solid #2e7d32;">
   {t(lang, "t1_howto")}
@@ -1036,8 +1083,8 @@ with tab1:
         st.session_state.t1_item = _p0["item"]
         st.session_state.t1_cat = _p0["cat"]
         st.session_state.t1_stor = _p0["stor"]
-        st.session_state.t1_prep = _p0["time_prep"]
-        st.session_state.t1_assess = _p0["time_assess"]
+        st.session_state.t1_prep_time = _parse_hhmm_to_time(_p0["time_prep"], dt_time(12, 30))
+        st.session_state.t1_assess_time = _parse_hhmm_to_time(_p0["time_assess"], dt_time(14, 0))
     if "t1_pickup" not in st.session_state:
         st.session_state.t1_pickup = "Gate 2 - Rear Kitchen Entrance"
 
@@ -1048,8 +1095,8 @@ with tab1:
         st.session_state.t1_item = pr["item"]
         st.session_state.t1_cat = pr["cat"]
         st.session_state.t1_stor = pr["stor"]
-        st.session_state.t1_prep = pr["time_prep"]
-        st.session_state.t1_assess = pr["time_assess"]
+        st.session_state.t1_prep_time = _parse_hhmm_to_time(pr["time_prep"], dt_time(12, 30))
+        st.session_state.t1_assess_time = _parse_hhmm_to_time(pr["time_assess"], dt_time(14, 0))
 
     # Demo scenario loader
     st.markdown(f'<div class="step-pill" style="background:linear-gradient(90deg,#555,#777);">{t(lang, "t1_demo_hdr")}</div>', unsafe_allow_html=True)
@@ -1062,8 +1109,8 @@ with tab1:
                 st.session_state.t1_item = sc["item"]
                 st.session_state.t1_cat = sc["cat"]
                 st.session_state.t1_stor = sc["stor"]
-                st.session_state.t1_prep = sc["time_prep"]
-                st.session_state.t1_assess = sc["time_assess"]
+                st.session_state.t1_prep_time = _parse_hhmm_to_time(sc["time_prep"], dt_time(12, 30))
+                st.session_state.t1_assess_time = _parse_hhmm_to_time(sc["time_assess"], dt_time(14, 0))
                 st.rerun()
 
     col_input, col_output = st.columns([1, 1], gap="large")
@@ -1112,25 +1159,43 @@ with tab1:
                 t(lang, "t1_food_items"),
                 key="t1_item",
             )
-            category_key = st.selectbox(
-                t(lang, "t1_category"),
-                options=CATEGORY_KEYS,
-                format_func=lambda c: t_opt(lang, "opt_categories", c),
-                key="t1_cat",
-            )
+            c_cat, c_hand = st.columns(2)
+            with c_cat:
+                category_key = st.selectbox(
+                    t(lang, "t1_category"),
+                    options=CATEGORY_KEYS,
+                    format_func=lambda c: t_opt(lang, "opt_categories", c),
+                    key="t1_cat",
+                )
+            with c_hand:
+                handling_state_choice = st.selectbox(
+                    t(lang, "t1_handling_lbl"),
+                    options=HANDLING_KEYS,
+                    format_func=lambda h: t_opt(lang, "opt_handling", h),
+                    key="t1_handling_sb",
+                )
             c_t1, c_t2 = st.columns(2)
             with c_t1:
-                time_prep_input = st.text_input(
+                _tp_obj = st.time_input(
                     t(lang, "t1_time_prep"),
                     help=t(lang, "t1_time_prep_help"),
-                    key="t1_prep",
+                    step=300,
+                    key="t1_prep_time",
                 )
             with c_t2:
-                time_assess_input = st.text_input(
+                _ta_obj = st.time_input(
                     t(lang, "t1_time_curr"),
                     help=t(lang, "t1_time_curr_help"),
-                    key="t1_assess",
+                    step=300,
+                    key="t1_assess_time",
                 )
+            if st.button(t(lang, "t1_now_btn"), key="btn_t1_now", use_container_width=True):
+                st.session_state.t1_assess_time = datetime.now().time().replace(second=0, microsecond=0)
+                st.rerun()
+
+            time_prep_input = _tp_obj.strftime("%H:%M") if _tp_obj else "12:30"
+            time_assess_input = _ta_obj.strftime("%H:%M") if _ta_obj else "14:00"
+
             c_s1, c_s2 = st.columns(2)
             with c_s1:
                 storage_key = st.selectbox(
@@ -1147,6 +1212,26 @@ with tab1:
                     help=t(lang, "t1_temp_help"),
                     key="t1_temp_input",
                 )
+
+            st.markdown(f"**{t(lang, 't1_hygiene_hdr')}**")
+            hyg_c1, hyg_c2 = st.columns(2)
+            with hyg_c1:
+                hyg_smell_ok = st.checkbox(t(lang, "t1_hyg_smell"), value=True, key="t1_hyg_smell_cb")
+            with hyg_c2:
+                hyg_vessel_ok = st.checkbox(t(lang, "t1_hyg_vessel"), value=True, key="t1_hyg_vessel_cb")
+            hygiene_ok = hyg_smell_ok and hyg_vessel_ok
+            if not hygiene_ok:
+                st.error(t(lang, "t1_hyg_reject"), icon="🚫")
+
+            with st.expander(t(lang, "t1_photo_exp"), expanded=False):
+                _photo_file = st.file_uploader(
+                    t(lang, "t1_photo_upload"),
+                    type=["png", "jpg", "jpeg"],
+                    key="t1_photo_up",
+                )
+                if _photo_file is not None:
+                    st.image(_photo_file, width=200, caption=_photo_file.name)
+
             # Input validation
             _time_error = None
             _temp_warning = None
@@ -1175,7 +1260,8 @@ with tab1:
                     origin_zone=origin_zone_id, item=item_input,
                     servings=int(servings_input), category_key=category_key,
                     time_prepared=time_prep_input, assessment_time=time_assess_input,
-                    storage_condition=storage_key, measured_temp_celsius=temp_c_val
+                    storage_condition=storage_key, measured_temp_celsius=temp_c_val,
+                    handling_state=handling_state_choice,
                 )
             except ValueError:
                 sync_data = None
@@ -1223,16 +1309,53 @@ with tab1:
                     storage_condition=storage_key, origin_zone=origin_zone_id,
                     shelter_display_name=_shelter_display,
                     pickup_location=pickup_loc_input, facility_place=facility_input,
-                    meal_type=meal_type_choice, measured_temp_celsius=temp_c_val
+                    meal_type=meal_type_choice, measured_temp_celsius=temp_c_val,
+                    handling_state=handling_state_choice,
                 )
+                if not hygiene_ok:
+                    _computed_res["evaluation"]["status"] = "NON_COMPLIANT_REJECTED"
+                    _computed_res["evaluation"]["badge"] = "🔴 REJECTED (HYGIENE CHECK FAILED)"
+                    _computed_res["evaluation"]["reason"] = t(lang, "t1_hyg_reject")
+                    _computed_res["evaluation"]["lnn_action"] = (
+                        "Divert immediately to Campus Bio-Recycling / Aerated Composting "
+                        "(FSSAI Surplus Food Reg 4(1) organoleptic check failed)."
+                    )
+                    _computed_res["split_allocations"] = []
+
+                _matched_name = (_computed_res.get("shelter_details") or {}).get("name", "Campus Bio-Recycling")
+                if _computed_res["evaluation"]["status"] == "NON_COMPLIANT_REJECTED":
+                    _matched_name = "LNN Campus Bio-Recycling"
+                _batch_id = compute_batch_id(
+                    item=item_input,
+                    time_prepared=time_prep_input,
+                    shelter=_matched_name,
+                )
+
                 st.session_state.t1_last_res = {
                     "res": _computed_res,
+                    "batch_id": _batch_id,
+                    "origin_zone": origin_zone_id,
+                    "storage_key": storage_key,
+                    "handling_state": handling_state_choice,
+                    "meal_type": meal_type_choice,
+                    "hygiene_ok": hygiene_ok,
+                    "photo_name": _photo_file.name if _photo_file is not None else None,
                     "item": item_input,
                     "servings": int(servings_input),
                     "time_prepared": time_prep_input,
                     "pickup_loc": pickup_loc_input,
                     "facility": facility_input,
                 }
+                st.session_state.dispatch_log.append({
+                    "time": datetime.now().strftime("%H:%M:%S"),
+                    "batch_id": _batch_id,
+                    "facility": facility_input,
+                    "item": item_input,
+                    "servings": int(servings_input),
+                    "status": _computed_res["evaluation"]["status"],
+                    "destination": _matched_name,
+                    "transit_min": _computed_res["evaluation"]["timeline"].get("transit_minutes", 0),
+                })
 
         _saved = st.session_state.get("t1_last_res")
         if _saved and not _time_error:
@@ -1240,10 +1363,19 @@ with tab1:
             eval_data = res["evaluation"]
             timeline  = eval_data["timeline"]
             status    = eval_data["status"]
+            _batch_id = _saved.get("batch_id", "AS-BATCH")
 
             _shelter_obj = res.get("shelter_details") or {}
+            _split_plan = res.get("split_allocations") or []
             _shelter_cap = _shelter_obj.get("capacity_servings", 0) if _shelter_obj else 0
-            if _shelter_cap and _saved["servings"] > _shelter_cap and status != "NON_COMPLIANT_REJECTED":
+            if status != "NON_COMPLIANT_REJECTED" and len(_split_plan) > 1:
+                _total_alloc = sum(sp["allocated_servings"] for sp in _split_plan)
+                st.info(
+                    f"🚚 **Auto-Split Activated:** {_saved['servings']} servings exceed single-shelter capacity "
+                    f"({_shelter_cap}). Automatically split {_total_alloc} servings across {len(_split_plan)} verified shelters below.",
+                    icon="🏠",
+                )
+            elif _shelter_cap and _saved["servings"] > _shelter_cap and status != "NON_COMPLIANT_REJECTED":
                 st.warning(
                     t(lang, "t1_cap_warn").format(
                         servings=_saved["servings"],
@@ -1382,6 +1514,129 @@ with tab1:
                     st.markdown(f"**[{rule.get('id')}] {rule.get('clause')}**")
                     st.info(f"\"{rule.get('text')}\"")
 
+            if status != "NON_COMPLIANT_REJECTED" and len(_split_plan) > 1:
+                with st.expander(t(lang, "t1_split_hdr"), expanded=True):
+                    _split_df = pd.DataFrame([
+                        {
+                            "Shelter": sp["shelter"]["name"],
+                            "Zone": sp["shelter"]["zone_name"],
+                            "Allocated Servings": sp["allocated_servings"],
+                            "Distance (km)": sp.get("distance_km", 0),
+                            "Transit (min)": sp.get("transit_mins", 20),
+                        }
+                        for sp in _split_plan
+                    ])
+                    st.dataframe(_split_df, use_container_width=True, hide_index=True)
+
+            with st.expander(t(lang, "t1_map_hdr"), expanded=True):
+                _orig_lat, _orig_lon = pipeline.ZONE_COORDS.get(
+                    _saved.get("origin_zone", origin_zone_id), (26.8606, 80.9163)
+                )
+                _ranked = pipeline.rank_shelters(
+                    origin_zone=_saved.get("origin_zone", origin_zone_id),
+                    servings=_saved["servings"],
+                    requires_cold_storage=(_saved.get("storage_key") == "refrigerated"),
+                )
+                _active_ids = (
+                    {sp["shelter"]["id"] for sp in _split_plan}
+                    if status != "NON_COMPLIANT_REJECTED" and _split_plan
+                    else ({_shelter_obj.get("id")} if status != "NON_COMPLIANT_REJECTED" and _shelter_obj.get("id") else set())
+                )
+                _map_pts = [{
+                    "name": f"ORIGIN: {_saved['facility']}",
+                    "role": "Campus Kitchen",
+                    "lat": _orig_lat,
+                    "lon": _orig_lon,
+                    "color": [21, 101, 192, 230],
+                    "radius": 380,
+                }]
+                _arcs = []
+                for _rk in _ranked:
+                    _sh = _rk["shelter"]
+                    _is_sel = _sh.get("id") in _active_ids
+                    _map_pts.append({
+                        "name": f"{_sh['name']} ({_rk['transit_mins']} min, cap {_sh['capacity_servings']})",
+                        "role": "Matched Shelter" if _is_sel else "Alternate Shelter",
+                        "lat": _sh.get("lat", 26.85),
+                        "lon": _sh.get("lon", 80.95),
+                        "color": [26, 122, 60, 240] if _is_sel else [158, 158, 158, 160],
+                        "radius": 360 if _is_sel else 240,
+                    })
+                    if _is_sel:
+                        _arcs.append({
+                            "src_lon": _orig_lon,
+                            "src_lat": _orig_lat,
+                            "dst_lon": _sh.get("lon", 80.95),
+                            "dst_lat": _sh.get("lat", 26.85),
+                            "name": _sh["name"],
+                        })
+
+                _layers = [
+                    pdk.Layer(
+                        "ScatterplotLayer",
+                        data=_map_pts,
+                        get_position=["lon", "lat"],
+                        get_fill_color="color",
+                        get_radius="radius",
+                        pickable=True,
+                    )
+                ]
+                if _arcs:
+                    _layers.append(
+                        pdk.Layer(
+                            "ArcLayer",
+                            data=_arcs,
+                            get_source_position=["src_lon", "src_lat"],
+                            get_target_position=["dst_lon", "dst_lat"],
+                            get_source_color=[21, 101, 192, 200],
+                            get_target_color=[26, 122, 60, 220],
+                            get_width=4,
+                            pickable=True,
+                        )
+                    )
+                _deck = pdk.Deck(
+                    map_style=None,
+                    initial_view_state=pdk.ViewState(latitude=26.855, longitude=80.945, zoom=11.2, pitch=30),
+                    layers=_layers,
+                    tooltip={"text": "{name}\n{role}"},
+                )
+                st.pydeck_chart(_deck, use_container_width=True)
+
+            with st.expander(t(lang, "t1_qr_exp"), expanded=False):
+                _qr_col, _pdf_col = st.columns([1, 2])
+                _qr_shelter = _shelter_obj.get("name", eval_data["parameters"]["shelter"])
+                _qr_bytes = generate_gate_pass_qr(
+                    batch_id=_batch_id,
+                    item=_saved["item"],
+                    servings=_saved["servings"],
+                    safe_until=safe_until,
+                    status=status,
+                    shelter=_qr_shelter,
+                    pickup_loc=_saved["pickup_loc"],
+                )
+                with _qr_col:
+                    st.image(_qr_bytes, width=155, caption=f"Gate Pass: {_batch_id}")
+                with _pdf_col:
+                    st.markdown(f"**Batch ID:** `{_batch_id}`")
+                    st.markdown(f"**Safe Until:** `{safe_until} IST`")
+                    st.markdown(f"**Shelter FSSAI:** `{_shelter_obj.get('fssai_reg_status', 'Verified')}`")
+                    _pdf_bytes = generate_schedule_ii_pdf(
+                        batch_id=_batch_id,
+                        eval_data=eval_data,
+                        facility=_saved["facility"],
+                        meal_type=_saved.get("meal_type", "Lunch"),
+                        pickup_loc=_saved["pickup_loc"],
+                        qr_png_bytes=_qr_bytes,
+                    )
+                    st.download_button(
+                        t(lang, "t1_pdf_btn"),
+                        data=_pdf_bytes,
+                        file_name=f"AnnaSetu_{_batch_id}.pdf",
+                        mime="application/pdf",
+                        use_container_width=True,
+                        key="btn_dl_schedule_pdf",
+                    )
+
             with st.expander(t(lang, "t1_exp_manifest"), expanded=False):
                 st.markdown(t(lang, "t1_exp_manifest_note"))
                 st.code(res["audit_manifest"], language="text")
@@ -1417,10 +1672,22 @@ with tab1:
 </div>
 """, unsafe_allow_html=True)
 
+    if st.session_state.dispatch_log:
+        with st.expander(t(lang, "t1_log_hdr"), expanded=False):
+            _log_df = pd.DataFrame(st.session_state.dispatch_log)[::-1]
+            st.dataframe(_log_df, use_container_width=True, hide_index=True)
+            st.download_button(
+                t(lang, "t1_log_dl"),
+                data=_log_df.to_csv(index=False).encode("utf-8"),
+                file_name="anna_setu_dispatch_log.csv",
+                mime="text/csv",
+                key="btn_dl_dispatch_log",
+            )
+
 # =============================================================================
 # TAB 2 - PLAN HOW MUCH TO COOK
 # =============================================================================
-with tab2:
+def _render_tab2():
     st.markdown(f"""
 <div class="section-card" style="background:#fffde7;border-left:4px solid #f9a825;">
   {t(lang, "t2_howto")}
@@ -1586,7 +1853,32 @@ with tab2:
 # =============================================================================
 # TAB 3 - PLATE-WASTE RECYCLER
 # =============================================================================
-with tab3:
+def _render_live_iot_feed_body(lang_code: str):
+    _events = fetch_recent_iot_events(limit=12)
+    if _events:
+        _ev_df = pd.DataFrame(_events)
+        _ev_df["weight_grams"] = (_ev_df["weight_kg"] * 1000.0).round(0)
+        _m1, _m2, _m3 = st.columns(3)
+        _m1.metric("DB Events", len(_events))
+        _m2.metric("Avg Tray Waste", f"{_ev_df['weight_grams'].mean():.0f} g")
+        _m3.metric("Total Tracked", f"{_ev_df['weight_kg'].sum():.2f} kg")
+        st.dataframe(
+            _ev_df[["event_id", "timestamp", "station_id", "food_item", "weight_grams", "water_litres", "co2e_grams"]],
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.info(t(lang_code, "t3_live_empty"))
+
+if hasattr(st, "fragment"):
+    @st.fragment(run_every=5)
+    def _render_live_iot_feed(lang_code: str):
+        _render_live_iot_feed_body(lang_code)
+else:
+    def _render_live_iot_feed(lang_code: str):
+        _render_live_iot_feed_body(lang_code)
+
+def _render_tab3():
     st.markdown(f"""
 <div class="section-card" style="background:#f1f8f1;border-left:4px solid #388e3c;">
   {t(lang, "t3_howto")}
@@ -1671,7 +1963,27 @@ with tab3:
 
         st.markdown(f'<div class="step-pill" style="margin-top:18px;">{t(lang, "t3_esp_hdr")}</div>', unsafe_allow_html=True)
         st.caption(t(lang, "t3_esp_cap"))
-        if st.button(t(lang, "t3_esp_btn"), key="btn_esp32"):
+        _c_iot1, _c_iot2 = st.columns(2)
+        with _c_iot1:
+            _btn_esp = st.button(t(lang, "t3_esp_btn"), key="btn_esp32", use_container_width=True)
+        with _c_iot2:
+            _btn_log_db = st.button(t(lang, "t3_live_log_btn"), key="btn_log_iot_db", type="primary", use_container_width=True)
+
+        if _btn_log_db:
+            _kiosk_id = f"KIOSK-{sim_hostel_block.replace(' ', '-').upper()[:8]}"
+            _eid = log_iot_event({
+                "station_id": _kiosk_id,
+                "event_type": "tray_return",
+                "food_item": sim_hostel_block,
+                "weight_kg": round(sim_waste_grams / 1000.0, 3),
+                "water_litres": round(sim_water_liters, 1),
+                "co2e_grams": round(sim_co2e_grams, 0),
+                "dry_biomass_grams": round(sim_waste_grams * 0.15, 1),
+                "status": "LOGGED",
+            })
+            st.success(t(lang, "t3_live_logged").format(eid=_eid))
+
+        if _btn_esp:
             import json as _json
             _ts = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
             _payload = {
@@ -1689,10 +2001,13 @@ with tab3:
             st.code(_json.dumps(_payload, indent=2), language="json")
             st.caption(t(lang, "t3_esp_note"))
 
+        st.markdown(f'<div class="step-pill" style="margin-top:16px;">{t(lang, "t3_live_hdr")}</div>', unsafe_allow_html=True)
+        _render_live_iot_feed(lang)
+
 # =============================================================================
 # TAB 4 - ASK A FOOD SAFETY QUESTION
 # =============================================================================
-with tab4:
+def _render_tab4():
     st.markdown(f"""
 <div class="section-card" style="background:#e8eaf6;border-left:4px solid #3949ab;">
   {t(lang, "t4_howto")}
@@ -1732,6 +2047,29 @@ with tab4:
             key="t4_filter_sb",
         )
 
+    with st.expander(t(lang, "t4_llm_exp"), expanded=False):
+        _llm_c1, _llm_c2, _llm_c3 = st.columns([2, 1.5, 1.5])
+        with _llm_c1:
+            llm_url_in = st.text_input(
+                t(lang, "t4_llm_url"),
+                value="",
+                placeholder="https://us-south.ml.cloud.ibm.com/ml/v1/text/chat",
+                key="t4_llm_url_in",
+            )
+        with _llm_c2:
+            llm_key_in = st.text_input(
+                t(lang, "t4_llm_key"),
+                value="",
+                type="password",
+                key="t4_llm_key_in",
+            )
+        with _llm_c3:
+            llm_model_in = st.text_input(
+                t(lang, "t4_llm_model"),
+                value="ibm/granite-3-8b-instruct",
+                key="t4_llm_model_in",
+            )
+
     if st.button(t(lang, "t4_btn"), type="primary"):
         filter_source = None
         if qa_filter == "FSSAI Regulations Only":
@@ -1740,7 +2078,14 @@ with tab4:
             filter_source = "LUCKNOW_NAGAR_NIGAM"
 
         bridged_query = bridge_query_to_english(qa_query, lang)
-        qa_result = pipeline.ask_regulations(query=bridged_query, top_k=3, filter_source=filter_source)
+        qa_result = pipeline.ask_regulations(
+            query=bridged_query,
+            top_k=3,
+            filter_source=filter_source,
+            llm_api_url=llm_url_in,
+            llm_api_key=llm_key_in,
+            llm_model_id=llm_model_in,
+        )
         st.markdown(qa_result.get("synthesized_answer", ""))
         st.write("---")
         with st.expander(t(lang, "t4_rules_exp"), expanded=True):
@@ -1757,7 +2102,7 @@ with tab4:
 # =============================================================================
 # TAB 5 - FOOD SAFETY RULES GUIDE
 # =============================================================================
-with tab5:
+def _render_tab5():
     st.markdown(f"""
 <div class="section-card" style="background:#f1f8f1;border-left:4px solid #2e7d32;">
   {t(lang, "t5_intro")}
@@ -1814,7 +2159,7 @@ def _get_synthetic_df():
 def _get_ml_results(df_slice: pd.DataFrame):
     return train_turnout_ml_model(df_slice)
 
-with tab6:
+def _render_tab6():
     st.markdown(f"""
 <div class="section-card" style="background:#eef7f0;border-left:4px solid #1a7a3c;">
   {t(lang, "t6_howto")}
@@ -2128,3 +2473,27 @@ with tab6:
 
     with st.expander(t(lang, "t6_raw_exp"), expanded=False):
         st.dataframe(fdf.head(50), use_container_width=True, hide_index=True)
+
+# =============================================================================
+# ROLE-FILTERED TAB DISPATCHER
+# =============================================================================
+ROLE_TAB_MAP = {
+    "all": [0, 1, 2, 3, 4, 5],
+    "kitchen": [0, 1, 4],
+    "student": [2, 3, 4],
+    "admin": [5, 3, 4, 0],
+}
+_all_tab_labels = t(lang, "tabs")
+_active_tab_indices = ROLE_TAB_MAP.get(st.session_state.role, [0, 1, 2, 3, 4, 5])
+_tab_renderers = {
+    0: _render_tab1,
+    1: _render_tab2,
+    2: _render_tab3,
+    3: _render_tab4,
+    4: _render_tab5,
+    5: _render_tab6,
+}
+_rendered_tabs = st.tabs([_all_tab_labels[i] for i in _active_tab_indices])
+for _tab_slot, _tab_idx in zip(_rendered_tabs, _active_tab_indices):
+    with _tab_slot:
+        _tab_renderers[_tab_idx]()

@@ -6,6 +6,7 @@ safety timeline verification, and template-based notification generation.
 
 import os
 import json
+import math
 from typing import Dict, Any, List, Optional
 from .retriever import RegulatoryRetriever
 from .compliance_engine import FoodComplianceEngine
@@ -64,6 +65,26 @@ class AnnaSetuRAGPipeline:
             ("plate_waste", "Plate Waste / Post-Consumer Leftovers (Prohibited)")
         ]
 
+    ZONE_COORDS = {
+        1: (26.8467, 80.9462),  # Hazratganj / Charbagh Central
+        2: (26.8442, 80.8920),  # Aishbagh / Rajajipuram
+        3: (26.9005, 80.9425),  # Aliganj / Jankipuram
+        4: (26.8549, 81.0070),  # Gomti Nagar
+        5: (26.8126, 80.8962),  # Alambagh
+        6: (26.8760, 80.8650),  # Hardoi Road / Dubagga
+        7: (26.8830, 81.0450),  # Chinhat / Faizabad Rd
+        8: (26.7606, 80.8893),  # Sarojini Nagar / Airport
+    }
+
+    @staticmethod
+    def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+        r = 6371.0
+        p1, p2 = math.radians(lat1), math.radians(lat2)
+        dp = math.radians(lat2 - lat1)
+        dl = math.radians(lon2 - lon1)
+        a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+        return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
     def match_optimal_shelter(
         self,
         origin_zone: int = 4,
@@ -71,59 +92,16 @@ class AnnaSetuRAGPipeline:
         requires_cold_storage: bool = False
     ) -> Dict[str, Any]:
         """
-        Heuristic shelter-matching based on zone proximity, transit time, capacity,
-        and cold-chain availability (illustrative sample data - confirm before dispatch).
-        Transit durations are read directly from the compliance engine's zone matrix so
-        that the display value and the safety verdict always agree.
+        Heuristic shelter-matching based on zone proximity, Haversine distance, transit time,
+        capacity, and cold-chain availability (illustrative sample data - confirm before dispatch).
         """
-        best_shelter = None
-        best_score = -999.0
-        best_transit = 35
-        best_distance_km = 8.0
-
-        for s in self.shelters:
-            s_zone = s.get("zone_id", 1)
-            capacity = s.get("capacity_servings", 100)
-            has_cold = s.get("cold_storage_available", False)
-
-            # Use the engine's transit matrix so display and verdict always agree.
-            transit = self.engine._estimate_transit_minutes(origin_zone, s_zone)
-
-            # Zone proximity score derived from transit time (lower = better proximity).
-            if transit <= 20:
-                zone_score = 50.0
-                distance_km = 2.1
-            elif transit <= 30:
-                zone_score = 35.0
-                distance_km = 4.5
-            elif transit <= 40:
-                zone_score = 20.0
-                distance_km = 6.5
-            else:
-                zone_score = 10.0
-                distance_km = 9.0
-
-            # Capacity matching score
-            cap_score = 20.0 if capacity >= servings else (capacity / max(1, servings)) * 10.0
-
-            # Cold storage matching
-            cold_score = 15.0 if (requires_cold_storage and has_cold) else (5.0 if not requires_cold_storage else -10.0)
-
-            total_score = zone_score + cap_score + cold_score
-
-            if total_score > best_score:
-                best_score = total_score
-                best_shelter = s
-                best_transit = transit
-                best_distance_km = distance_km
-
-        if not best_shelter and self.shelters:
-            best_shelter = self.shelters[0]
-            best_transit = self.engine._estimate_transit_minutes(origin_zone, best_shelter.get("zone_id", 1))
+        ranked = self.rank_shelters(origin_zone=origin_zone, servings=servings, requires_cold_storage=requires_cold_storage)
+        top = ranked[0] if ranked else None
+        best_shelter = top["shelter"] if top else self.shelters[0]
+        best_transit = top["transit_mins"] if top else 25
+        best_distance_km = top["distance_km"] if top else 4.5
 
         zone_label = best_shelter.get('zone_name', f"Zone {best_shelter.get('zone_id')}")
-
-        # Capacity warning
         capacity = best_shelter.get("capacity_servings", 100)
         capacity_note = ""
         if servings > capacity:
@@ -146,6 +124,64 @@ class AnnaSetuRAGPipeline:
             "capacity_exceeded": servings > capacity
         }
 
+    def rank_shelters(
+        self,
+        origin_zone: int = 4,
+        servings: int = 40,
+        requires_cold_storage: bool = False
+    ) -> List[Dict[str, Any]]:
+        """Rank all shelters by proximity, transit duration, capacity fit, and cold-chain support."""
+        o_lat, o_lon = self.ZONE_COORDS.get(origin_zone, (26.8549, 81.0070))
+        scored: List[Dict[str, Any]] = []
+        for s in self.shelters:
+            s_zone = s.get("zone_id", 1)
+            capacity = s.get("capacity_servings", 100)
+            has_cold = s.get("cold_storage_available", False)
+            transit = self.engine._estimate_transit_minutes(origin_zone, s_zone)
+
+            if "lat" in s and "lon" in s:
+                distance_km = round(max(1.2, self._haversine_km(o_lat, o_lon, s["lat"], s["lon"])), 1)
+            else:
+                distance_km = 2.1 if transit <= 20 else (4.5 if transit <= 30 else 7.5)
+
+            zone_score = 50.0 if transit <= 20 else (35.0 if transit <= 30 else (20.0 if transit <= 40 else 10.0))
+            cap_score = 20.0 if capacity >= servings else (capacity / max(1, servings)) * 10.0
+            # Strict penalty for non-cold-storage shelters when food requires refrigeration
+            cold_score = 35.0 if (requires_cold_storage and has_cold) else (5.0 if not requires_cold_storage else -200.0)
+            total_score = zone_score + cap_score + cold_score
+            scored.append({
+                "shelter": s,
+                "score": total_score,
+                "transit_mins": transit,
+                "distance_km": distance_km,
+            })
+        scored.sort(key=lambda x: x["score"], reverse=True)
+        return scored
+
+    def match_multi_shelter(
+        self,
+        origin_zone: int = 4,
+        servings: int = 40,
+        requires_cold_storage: bool = False
+    ) -> List[Dict[str, Any]]:
+        """Allocate large batches across top-ranked shelters so capacity limits are respected."""
+        ranked = self.rank_shelters(origin_zone=origin_zone, servings=servings, requires_cold_storage=requires_cold_storage)
+        allocations: List[Dict[str, Any]] = []
+        remaining = int(servings)
+        for item in ranked:
+            if remaining <= 0:
+                break
+            cap = int(item["shelter"].get("capacity_servings", 100))
+            alloc = min(remaining, cap)
+            allocations.append({
+                "shelter": item["shelter"],
+                "allocated_servings": alloc,
+                "transit_mins": item["transit_mins"],
+                "distance_km": item["distance_km"],
+            })
+            remaining -= alloc
+        return allocations
+
     def sync_ai_pipeline_configurations(
         self,
         origin_zone: int = 4,
@@ -155,7 +191,8 @@ class AnnaSetuRAGPipeline:
         time_prepared: str = "12:30",
         assessment_time: Optional[str] = None,
         storage_condition: str = "ambient",
-        measured_temp_celsius: Optional[float] = None
+        measured_temp_celsius: Optional[float] = None,
+        handling_state: str = "back_kitchen"
     ) -> Dict[str, Any]:
         """
         Dynamically computes and populates the fields in 'Simulated AI Pipeline Configurations':
@@ -179,7 +216,8 @@ class AnnaSetuRAGPipeline:
             measured_temp_celsius=measured_temp_celsius,
             origin_zone=origin_zone,
             dest_zone=matched["shelter"].get("zone_id", 1),
-            shelter_name=matched["shelter"].get("name", "Rain Basera")
+            shelter_name=matched["shelter"].get("name", "Rain Basera"),
+            handling_state=handling_state
         )
 
         timeline = eval_res["timeline"]
@@ -221,7 +259,8 @@ class AnnaSetuRAGPipeline:
         shelter_display_name: str = "Rain Basera Charbagh Railway Hub (Zone 1 (Charbagh / Station Road))",
         pickup_location: str = "Main Campus Mess, Gate 2",
         facility_place: Optional[str] = None,
-        meal_type: Optional[str] = None
+        meal_type: Optional[str] = None,
+        handling_state: str = "back_kitchen"
     ) -> Dict[str, Any]:
         """
         Executes full pipeline:
@@ -259,7 +298,8 @@ class AnnaSetuRAGPipeline:
             measured_temp_celsius=measured_temp_celsius,
             origin_zone=origin_zone,
             dest_zone=dest_zone,
-            shelter_name=shelter_clean_name
+            shelter_name=shelter_clean_name,
+            handling_state=handling_state
         )
 
         # Generate outputs via template-based alert compiler
@@ -285,7 +325,14 @@ class AnnaSetuRAGPipeline:
             time_prepared=time_prepared,
             assessment_time=assessment_time,
             storage_condition=storage_condition,
-            measured_temp_celsius=measured_temp_celsius
+            measured_temp_celsius=measured_temp_celsius,
+            handling_state=handling_state
+        )
+
+        split_plan = self.match_multi_shelter(
+            origin_zone=origin_zone,
+            servings=servings,
+            requires_cold_storage=(storage_condition == "refrigerated")
         )
 
         return {
@@ -293,6 +340,7 @@ class AnnaSetuRAGPipeline:
             "broadcast_message": alert_msg,
             "audit_manifest": audit_manifest,
             "shelter_details": shelter_obj,
+            "split_allocations": split_plan,
             "retrieved_safety_rule": sync_data["retrieved_safety_rule"],
             "ai_matched_shelter": sync_data["ai_matched_shelter"]
         }
@@ -304,18 +352,41 @@ class AnnaSetuRAGPipeline:
             filter_source = self._FILTER_SOURCE_MAP.get(filter_source, filter_source)
         return self.retriever.retrieve(query, top_k=top_k, filter_source=filter_source)
 
-    def ask_regulations(self, query: str, top_k: int = 4, filter_source: Optional[str] = None) -> Dict[str, Any]:
+    def ask_regulations(
+        self,
+        query: str,
+        top_k: int = 4,
+        filter_source: Optional[str] = None,
+        llm_api_url: Optional[str] = None,
+        llm_api_key: Optional[str] = None,
+        llm_model_id: str = "ibm/granite-3-8b-instruct",
+    ) -> Dict[str, Any]:
         """
         Executes end-to-end lexical RAG Q&A:
         1. Retrieves relevant FSSAI 2019 and Lucknow Nagar Nigam statutory clauses via TF-IDF.
-        2. Assembles an authoritative compliance answer citing legal clauses, temperature thresholds, and directives.
+        2. Optionally synthesizes a grounded answer via live LLM endpoint if configured,
+           falling back automatically to the deterministic compliance template compiler.
         """
         # Normalise UI filter values (e.g. "LUCKNOW_NAGAR_NIGAM") to doc source_type ("LNN").
         if filter_source:
             filter_source = self._FILTER_SOURCE_MAP.get(filter_source, filter_source)
         retrieved_rules = self.retriever.retrieve(query, top_k=top_k, filter_source=filter_source)
         res = self.compiler.compile_rag_qa_answer(query, retrieved_rules)
-        res["synthesized_answer"] = res["answer_markdown"]
+        llm_answer = None
+        if llm_api_url and llm_api_key:
+            llm_answer = self.compiler.synthesize_llm_qa(
+                query=query,
+                retrieved_rules=retrieved_rules,
+                api_url=llm_api_url,
+                api_key=llm_api_key,
+                model_id=llm_model_id,
+            )
+        if llm_answer:
+            res["synthesized_answer"] = f"### 🤖 Grounded LLM Summary (`{llm_model_id}`)\n\n{llm_answer}\n\n---\n{res['answer_markdown']}"
+            res["used_live_llm"] = True
+        else:
+            res["synthesized_answer"] = res["answer_markdown"]
+            res["used_live_llm"] = False
         res["retrieved_clauses"] = retrieved_rules
         return res
 
