@@ -10,6 +10,23 @@ import base64
 import os
 from datetime import datetime
 from rag.pipeline import AnnaSetuRAGPipeline
+from i18n import (
+    LANG_CODES,
+    LANG_LABELS,
+    MEAL_KEYS,
+    PLAN_MEAL_KEYS,
+    DAY_KEYS,
+    CALENDAR_KEYS,
+    WEATHER_KEYS,
+    HOSTEL_BLOCK_KEYS,
+    QA_FILTER_KEYS,
+    FACILITY_KEYS,
+    t,
+    t_opt,
+    bridge_query_to_english,
+    localize_verdict_badge,
+    localize_whatsapp_alert,
+)
 
 def _img_to_b64(path: str) -> str:
     """Return a base64 data URI for an image file, for use in HTML."""
@@ -573,9 +590,88 @@ button[kind="primary"]:hover {
 }
 .dataframe tbody td { color: #1a1a1a !important; }
 
+/* ── Toggle label visibility (Easy-Read toggle) ── */
+[data-testid="stToggle"] label,
+[data-testid="stToggle"] p,
+[data-testid="stToggle"] span {
+    color: #1a1a1a !important;
+    font-weight: 600 !important;
+}
+
 /* ── Sidebar ── */
 [data-testid="stSidebar"] { background: rgba(13,74,34,.92) !important; }
 [data-testid="stSidebar"] * { color: #ffffff !important; }
+</style>
+""", unsafe_allow_html=True)
+
+# ── Session state defaults (language & accessibility) ────────────────────────
+if "lang" not in st.session_state:
+    try:
+        _qp_lang = st.query_params.get("lang", "en")
+    except Exception:
+        _qp_lang = "en"
+    st.session_state.lang = _qp_lang if _qp_lang in LANG_CODES else "en"
+
+if "large_text" not in st.session_state:
+    st.session_state.large_text = False
+
+# ── Top Multi-Lingual & Accessibility Control Bar ─────────────────────────────
+_top_c1, _top_c2, _top_c3 = st.columns([2.3, 1.9, 1.8])
+with _top_c1:
+    _selected_lang = st.selectbox(
+        "🌐 Language / भाषा / ভাষা / भाषा / மொழி / Idioma",
+        options=LANG_CODES,
+        index=LANG_CODES.index(st.session_state.lang),
+        format_func=lambda c: LANG_LABELS[c],
+        key="top_lang_selector",
+    )
+    if _selected_lang != st.session_state.lang:
+        st.session_state.lang = _selected_lang
+        try:
+            st.query_params["lang"] = _selected_lang
+        except Exception:
+            pass
+        st.rerun()
+
+lang = st.session_state.lang
+
+with _top_c2:
+    st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+    _lt = st.toggle(
+        t(lang, "large_text_toggle"),
+        value=st.session_state.large_text,
+        key="top_large_text_toggle",
+        help=t(lang, "large_text_help"),
+    )
+    if _lt != st.session_state.large_text:
+        st.session_state.large_text = _lt
+        st.rerun()
+
+with _top_c3:
+    st.markdown(
+        '<div style="display:flex;align-items:center;justify-content:flex-end;padding-top:26px;">'
+        '<span style="background:#ffffff;border:1.5px solid #a8cfb0;border-radius:999px;'
+        'padding:6px 14px;font-size:12.5px;font-weight:700;color:#1a7a3c;'
+        'box-shadow:0 2px 6px rgba(13,74,34,.08);">'
+        f'🌐 {LANG_LABELS[lang]}</span></div>',
+        unsafe_allow_html=True,
+    )
+
+if st.session_state.large_text:
+    st.markdown("""
+<style>
+[data-testid="stMarkdownContainer"] p,
+[data-testid="stMarkdownContainer"] li,
+[data-testid="stWidgetLabel"] p,
+[data-testid="stWidgetLabel"] span,
+.section-card,
+.stAlert p {
+    font-size: 16.5px !important;
+    line-height: 1.75 !important;
+}
+.stTabs [data-baseweb="tab"] {
+    font-size: 15px !important;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -586,86 +682,60 @@ def get_pipeline():
 
 pipeline = get_pipeline()
 
-# ── Option lists ─────────────────────────────────────────────────────────────
-CATEGORY_OPTIONS = [
-    ("Cooked Grains, Rice, Dal & Gravies (High Moisture)", "cooked_grains_curry"),
-    ("Dry Cooked Staples (Rotis, Chapatis, Dry Sabzi)", "dry_staples_roti"),
-    ("Dairy, Paneer Curries, Milk Sweets & Kheer", "dairy_sweets"),
-    ("Dry Fried Snacks (Samosas, Cutlets, Pakoras)", "fried_snacks"),
-    ("Raw Cut Salads, Sliced Fruits - Cannot be donated ⚠️", "raw_salads_cut_fruits"),
-    ("Plate Waste / Leftover from Diners' Plates - Strictly Prohibited ⚠️", "plate_waste")
+# ── Option lists (canonical keys; displayed labels come from i18n) ────────────
+CATEGORY_KEYS = [
+    "cooked_grains_curry",
+    "dry_staples_roti",
+    "dairy_sweets",
+    "fried_snacks",
+    "raw_salads_cut_fruits",
+    "plate_waste",
 ]
-CATEGORY_DICT = {label: key for label, key in CATEGORY_OPTIONS}
-
-STORAGE_OPTIONS = [
-    ("Kept at Room Temperature (~25°C - 35°C)", "ambient"),
-    ("Kept Hot - maintained at 65°C or above", "hot_holding"),
-    ("Kept in Fridge / Cold Storage - 5°C or below", "refrigerated")
-]
-STORAGE_DICT = {label: key for label, key in STORAGE_OPTIONS}
-
-ZONE_OPTIONS = [
-    ("Zone 4 - Gomti Nagar, Extension, Indira Nagar", 4),
-    ("Zone 1 - Hazratganj, Chowk, Charbagh, Qaiserbagh", 1),
-    ("Zone 2 - Aishbagh, Rajajipuram", 2),
-    ("Zone 3 - Aliganj, Jankipuram, Vikas Nagar", 3),
-    ("Zone 5 - Alambagh, Singar Nagar, Krishna Nagar", 5),
-    ("Zone 6 - Hardoi Road, Dubagga, Kakori", 6),
-    ("Zone 7 - Chinhat, Faizabad Road, BBD Corridor", 7),
-    ("Zone 8 - Sarojini Nagar, Transport Nagar, Airport", 8)
-]
-ZONE_DICT = {label: zone_id for label, zone_id in ZONE_OPTIONS}
-
-DINING_FACILITIES = [
-    "Central Campus Dining Complex (Main Mess)",
-    "North Campus Cafeteria (Block A Dining)",
-    "Girls Hostel Dining Hall (Block B)",
-    "International Scholars Mess (Block C)",
-    "Faculty & Executive Dining Hall",
-    "Student Activity Centre Food Court",
-    "Auditorium & Banquet Catering Hub",
-    "Other / Custom Facility"
-]
+STORAGE_KEYS = ["ambient", "hot_holding", "refrigerated"]
+ZONE_IDS = [4, 1, 2, 3, 5, 6, 7, 8]
 
 MEAL_PRESETS = {
-    "Breakfast":        {"time_prep": "08:00", "time_assess": "09:30", "item": "Vegetable Poha, Idli Sambhar & Boiled Eggs",    "servings": 35, "category_idx": 0, "storage_idx": 0},
-    "Lunch":            {"time_prep": "12:30", "time_assess": "14:00", "item": "Vegetable Pulao, Dal Tadka & Chapati",           "servings": 45, "category_idx": 0, "storage_idx": 0},
-    "Snacks / High Tea":{"time_prep": "16:30", "time_assess": "17:30", "item": "Vegetable Cutlets, Samosas & Tea Cake",          "servings": 30, "category_idx": 3, "storage_idx": 0},
-    "Dinner":           {"time_prep": "20:00", "time_assess": "21:30", "item": "Paneer Butter Masala, Dal Makhani & Rotis",      "servings": 50, "category_idx": 2, "storage_idx": 0},
-    "Other":            {"time_prep": "11:00", "time_assess": "12:30", "item": "Mixed Institutional Buffet Catering Spread",     "servings": 60, "category_idx": 0, "storage_idx": 0},
+    "Lunch":             {"time_prep": "12:30", "time_assess": "14:00", "item": "Vegetable Pulao, Dal Tadka & Chapati",      "servings": 45, "cat": "cooked_grains_curry", "stor": "ambient"},
+    "Dinner":            {"time_prep": "20:00", "time_assess": "21:30", "item": "Paneer Butter Masala, Dal Makhani & Rotis", "servings": 50, "cat": "dairy_sweets",        "stor": "ambient"},
+    "Breakfast":         {"time_prep": "08:00", "time_assess": "09:30", "item": "Vegetable Poha, Idli Sambhar & Boiled Eggs","servings": 35, "cat": "cooked_grains_curry", "stor": "ambient"},
+    "Snacks / High Tea": {"time_prep": "16:30", "time_assess": "17:30", "item": "Vegetable Cutlets, Samosas & Tea Cake",     "servings": 30, "cat": "fried_snacks",        "stor": "ambient"},
+    "Other":             {"time_prep": "11:00", "time_assess": "12:30", "item": "Mixed Institutional Buffet Catering Spread","servings": 60, "cat": "cooked_grains_curry", "stor": "ambient"},
 }
 
 # Demo scenarios for the 3 quick-load buttons
 DEMO_SCENARIOS = {
     "red": {
-        "label": "🔴 Plate Waste (Rejected)",
+        "label_key": "t1_demo_red",
+        "help_key": "t1_demo_red_help",
         "meal": "Lunch",
-        "category_idx": 5,   # plate_waste - prohibited
-        "storage_idx": 0,
-        "time_prep": "12:00", "time_assess": "13:00",
+        "cat": "plate_waste",
+        "stor": "ambient",
+        "time_prep": "12:00",
+        "time_assess": "13:00",
         "item": "Mixed plate scraps from diners' trays",
         "servings": 20,
-        "help": "Plate waste - always rejected regardless of time.",
     },
     "yellow": {
-        "label": "🟡 Urgent Window (Act Now)",
+        "label_key": "t1_demo_yellow",
+        "help_key": "t1_demo_yellow_help",
         "meal": "Lunch",
-        "category_idx": 0,   # cooked_grains_curry - urgent when elapsed+transit > 150 min
-        "storage_idx": 0,
-        "time_prep": "12:00", "time_assess": "14:30",  # 150 min elapsed + 20 transit = 170 > 150 urgent threshold
+        "cat": "cooked_grains_curry",
+        "stor": "ambient",
+        "time_prep": "12:00",
+        "time_assess": "14:30",  # 150 min elapsed + 20 transit = 170 > 150 urgent threshold
         "item": "Vegetable Pulao, Dal Tadka",
         "servings": 40,
-        "help": "High-moisture food cooked 2h 30m ago at room temperature - 70 min left in the urgent dispatch window (elapsed 150 + transit 20 = 170 min, limit 240 min).",
     },
     "green": {
-        "label": "🟢 Safe to Donate",
+        "label_key": "t1_demo_green",
+        "help_key": "t1_demo_green_help",
         "meal": "Dinner",
-        "category_idx": 1,   # dry_staples_roti
-        "storage_idx": 0,
-        "time_prep": "19:30", "time_assess": "20:15",
+        "cat": "dry_staples_roti",
+        "stor": "ambient",
+        "time_prep": "19:30",
+        "time_assess": "20:15",
         "item": "Rotis and Dry Sabzi",
         "servings": 60,
-        "help": "Dry staples, only 45 min old - well within safe window.",
     },
 }
 
@@ -674,170 +744,90 @@ SHELTER_LIST = ["Auto-Match Closest Verified Shelter (Recommended)"] + pipeline.
 # =============================================================================
 # MULTI-STEP POP-UP TUTORIAL
 # =============================================================================
-TUTORIAL_STEPS = 4   # slide 0 → 3
+TUTORIAL_STEPS = 4   # slide 0 -> 3
 
 if "tutorial_done"  not in st.session_state: st.session_state.tutorial_done  = False
 if "tutorial_step"  not in st.session_state: st.session_state.tutorial_step  = 0
 
+_s1_rows = "".join([
+    f'<tr style="border-bottom:1px solid #eee;">'
+    f'<td style="padding:10px 8px;width:38px;font-size:20px;">{ico}</td>'
+    f'<td style="padding:10px 8px;">'
+    f'<strong style="color:#1a1a1a;font-size:14px;">{ttl}</strong><br>'
+    f'<span style="color:#333;font-size:13px;">{desc}</span>'
+    f'</td></tr>'
+    for ico, ttl, desc in t(lang, "slide1_tabs")
+])
+
+_s2_colors = ["#2e7d32", "#f9a825", "#1565c0"]
+_s2_steps_html = "".join([
+    f'<div style="display:flex;align-items:flex-start;gap:14px;">'
+    f'<div style="background:{_s2_colors[i]};color:white;border-radius:50%;width:32px;height:32px;'
+    f'display:flex;align-items:center;justify-content:center;font-weight:800;font-size:15px;flex-shrink:0;">{i+1}</div>'
+    f'<div><strong style="font-size:14px;color:#1a1a1a;">{st_t}</strong><br>'
+    f'<span style="color:#333;font-size:13px;">{st_d}</span></div></div>'
+    for i, (st_t, st_d) in enumerate(t(lang, "slide2_steps"))
+])
+
+_s3_tips_html = "".join([f"<li>{tip}</li>" for tip in t(lang, "slide3_tips")])
+
 SLIDE_CONTENT = [
-    # ── Slide 0: Welcome ─────────────────────────────────────────────────────
+    # Slide 0: Welcome
     {
         "icon": f'<img src="{LOGO_B64}" style="width:72px;height:72px;border-radius:18px;object-fit:cover;" alt="Anna-Setu"/>' if LOGO_B64 else "🍽️",
-        "title": "Welcome to Anna-Setu!",
-        "subtitle": "Your campus food rescue and waste-recycling helper",
-        "body": """
+        "title": t(lang, "slide0_title"),
+        "subtitle": t(lang, "slide0_subtitle"),
+        "body": f"""
 <p style="font-size:15px;line-height:1.75;color:#333;margin:0;">
-  <strong>Anna-Setu</strong> means <em>"Food Bridge"</em> in Hindi.<br><br>
-  Every day, campus dining halls cook more food than students can eat.
-  Anna-Setu helps your team donate that leftover food to nearby shelters -
-  <strong>safely and quickly.</strong><br><br>
-  Food that cannot be donated is turned into
-  <strong>dry soil conditioner</strong> in 24 hours via a PTC bio-recycler - nothing goes to landfill.
+  {t(lang, "slide0_p1")}<br><br>
+  {t(lang, "slide0_p2")}<br><br>
+  {t(lang, "slide0_p3")}
 </p>
 <div style="display:flex;gap:16px;margin-top:20px;flex-wrap:wrap;">
   <div style="background:#e8f5e9;border-radius:10px;padding:12px 18px;flex:1;min-width:140px;">
     <div style="font-size:22px;font-weight:800;color:#2e7d32;">6+</div>
-    <div style="font-size:12px;color:#555;">Sample Shelters</div>
+    <div style="font-size:12px;color:#555;">{t(lang, "slide0_stat1")}</div>
   </div>
   <div style="background:#fff8e1;border-radius:10px;padding:12px 18px;flex:1;min-width:140px;">
     <div style="font-size:22px;font-weight:800;color:#f9a825;">10</div>
-    <div style="font-size:12px;color:#555;">Safety Rules Built-In</div>
+    <div style="font-size:12px;color:#555;">{t(lang, "slide0_stat2")}</div>
   </div>
   <div style="background:#f3e5f5;border-radius:10px;padding:12px 18px;flex:1;min-width:140px;">
     <div style="font-size:22px;font-weight:800;color:#6a1b9a;">24h</div>
-    <div style="font-size:12px;color:#555;">Waste to Soil Conditioner</div>
+    <div style="font-size:12px;color:#555;">{t(lang, "slide0_stat3")}</div>
   </div>
 </div>
 """,
     },
-    # ── Slide 1: Tab guide ───────────────────────────────────────────────────
+    # Slide 1: Tab guide
     {
         "icon": "🗂️",
-        "title": "What's Inside the App?",
-        "subtitle": "5 tabs - each one does a simple, clear job",
-        "body": """
-<table style="width:100%;border-collapse:collapse;font-size:14px;">
-  <tr style="border-bottom:1px solid #eee;">
-    <td style="padding:10px 8px;width:38px;font-size:20px;">🍛</td>
-    <td style="padding:10px 8px;">
-      <strong style="color:#1a1a1a;font-size:14px;">Tab 1 - Donate Surplus Food</strong><br>
-      <span style="color:#333;font-size:13px;">
-        Fill in what food is left over. The app tells you if it is safe to donate,
-        finds the nearest shelter, and writes a WhatsApp message you can send in one tap.
-      </span>
-    </td>
-  </tr>
-  <tr style="border-bottom:1px solid #eee;">
-    <td style="padding:10px 8px;font-size:20px;">🔮</td>
-    <td style="padding:10px 8px;">
-      <strong style="color:#1a1a1a;font-size:14px;">Tab 2 - Plan How Much to Cook</strong><br>
-      <span style="color:#333;font-size:13px;">
-        Tell the app today's day, weather, and exam schedule.
-        It tells you exactly how many portions to make so you don't over-cook.
-      </span>
-    </td>
-  </tr>
-  <tr style="border-bottom:1px solid #eee;">
-    <td style="padding:10px 8px;font-size:20px;">♻️</td>
-    <td style="padding:10px 8px;">
-      <strong style="color:#1a1a1a;font-size:14px;">Tab 3 - Plate-Waste Recycler</strong><br>
-      <span style="color:#333;font-size:13px;">
-        See how much water and carbon is wasted when students leave food on their plates.
-        Watch how the kiosk turns those scraps into dry soil conditioner.
-      </span>
-    </td>
-  </tr>
-  <tr style="border-bottom:1px solid #eee;">
-    <td style="padding:10px 8px;font-size:20px;">💬</td>
-    <td style="padding:10px 8px;">
-      <strong style="color:#1a1a1a;font-size:14px;">Tab 4 - Ask a Food Safety Question</strong><br>
-      <span style="color:#333;font-size:13px;">
-        Type any question in plain English.
-        Get a simple answer backed by official food safety rules.
-      </span>
-    </td>
-  </tr>
-  <tr>
-    <td style="padding:10px 8px;font-size:20px;">📖</td>
-    <td style="padding:10px 8px;">
-      <strong style="color:#1a1a1a;font-size:14px;">Tab 5 - Food Safety Rules</strong><br>
-      <span style="color:#333;font-size:13px;">
-        A simple guide: the 2-hour rule, what food cannot be donated,
-        and how donors are protected by law.
-      </span>
-    </td>
-  </tr>
-</table>
-""",
+        "title": t(lang, "slide1_title"),
+        "subtitle": t(lang, "slide1_subtitle"),
+        "body": f'<table style="width:100%;border-collapse:collapse;font-size:14px;">{_s1_rows}</table>',
     },
-    # ── Slide 2: 3-step quick start ──────────────────────────────────────────
+    # Slide 2: 3-step quick start
     {
         "icon": "🚀",
-        "title": "Try It in 3 Steps",
-        "subtitle": "Takes less than 2 minutes - no setup needed",
-        "body": """
-<div style="display:flex;flex-direction:column;gap:14px;">
-  <div style="display:flex;align-items:flex-start;gap:14px;">
-    <div style="background:#2e7d32;color:white;border-radius:50%;width:32px;height:32px;
-                display:flex;align-items:center;justify-content:center;
-                font-weight:800;font-size:15px;flex-shrink:0;">1</div>
-    <div>
-      <strong style="font-size:14px;color:#1a1a1a;">Go to Tab 1 - Donate Surplus Food</strong><br>
-      <span style="color:#333;font-size:13px;">
-        Pick your dining facility and choose <strong style="color:#1a1a1a;">Lunch</strong> as the meal.
-        All fields fill in automatically - no typing needed.
-      </span>
-    </div>
-  </div>
-  <div style="display:flex;align-items:flex-start;gap:14px;">
-    <div style="background:#f9a825;color:white;border-radius:50%;width:32px;height:32px;
-                display:flex;align-items:center;justify-content:center;
-                font-weight:800;font-size:15px;flex-shrink:0;">2</div>
-    <div>
-      <strong style="font-size:14px;color:#1a1a1a;">Click "Check if This Food Can Be Donated"</strong><br>
-      <span style="color:#333;font-size:13px;">
-        You get a clear verdict:
-        <span style="color:#2e7d32;font-weight:600;">🟢 Safe to donate</span>,
-        <span style="color:#e65100;font-weight:600;">🟡 Donate urgently</span>, or
-        <span style="color:#c62828;font-weight:600;">🔴 Cannot donate</span>.
-        Plus the nearest shelter and a WhatsApp message, ready to copy and send.
-      </span>
-    </div>
-  </div>
-  <div style="display:flex;align-items:flex-start;gap:14px;">
-    <div style="background:#1565c0;color:white;border-radius:50%;width:32px;height:32px;
-                display:flex;align-items:center;justify-content:center;
-                font-weight:800;font-size:15px;flex-shrink:0;">3</div>
-    <div>
-      <strong style="font-size:14px;color:#1a1a1a;">Switch to Tab 3 - Plate-Waste Recycler</strong><br>
-      <span style="color:#333;font-size:13px;">
-        Move the <em>Food Left on Plate</em> slider and see the dry biomass output
-        and water savings update instantly.
-      </span>
-    </div>
-  </div>
-</div>
-""",
+        "title": t(lang, "slide2_title"),
+        "subtitle": t(lang, "slide2_subtitle"),
+        "body": f'<div style="display:flex;flex-direction:column;gap:14px;">{_s2_steps_html}</div>',
     },
-    # ── Slide 3: Ready ───────────────────────────────────────────────────────
+    # Slide 3: Ready
     {
         "icon": "✅",
-        "title": "You're All Set!",
-        "subtitle": "Anna-Setu is ready to help rescue food and reduce waste",
-        "body": """
+        "title": t(lang, "slide3_title"),
+        "subtitle": t(lang, "slide3_subtitle"),
+        "body": f"""
 <p style="font-size:15px;line-height:1.75;color:#1a1a1a;margin:0 0 20px;">
-  You know everything you need. Click <strong style="color:#1a1a1a;">"Let's Go!"</strong> below to open the app.<br><br>
-  The <strong style="color:#1a1a1a;">Food Safety Rules tab</strong> (Tab 5) is always available
-  if you need a quick reference on what food can or cannot be donated.
+  {t(lang, "slide3_body")}
 </p>
 <div style="background:#e8f5e9;border-radius:12px;padding:16px 20px;">
   <p style="margin:0;font-size:13px;color:#1a7a3c;font-weight:700;">
-    Helpful Tips
+    {t(lang, "slide3_tips_title")}
   </p>
   <ul style="margin:8px 0 0;padding-left:18px;font-size:13px;color:#1a1a1a;line-height:1.8;">
-    <li>Choosing a <strong style="color:#1a1a1a;">meal type</strong> (Breakfast / Lunch / Dinner) fills all fields in automatically.</li>
-    <li>The safety preview below the form updates as you type - you don't need to click anything.</li>
-    <li>Every result shows the exact rule that applies - tap "Food Safety Rules That Apply" to read it.</li>
+    {_s3_tips_html}
   </ul>
 </div>
 """,
@@ -848,9 +838,6 @@ if not st.session_state.tutorial_done:
     step = st.session_state.tutorial_step
     slide = SLIDE_CONTENT[step]
 
-    # ── render tutorial as full-screen overlay pop-up ─────────────────────────
-    # Build every part as plain Python strings to avoid Streamlit's markdown
-    # parser treating injected <div> fragments as fenced code blocks.
     _icon_html = (
         slide['icon']
         if isinstance(slide['icon'], str) and slide['icon'].startswith('<')
@@ -871,12 +858,8 @@ if not st.session_state.tutorial_done:
             )
     _dots_html = "".join(_dot_parts)
 
-    # Assemble the modal card as a normal page element (NOT position:fixed).
-    # Using fixed positioning hides Streamlit buttons behind the overlay.
-    # The page background CSS already shows the green gradient - the card
-    # sits centred on that gradient as a white pop-up panel.
     _modal_html = (
-        '<div style="max-width:680px;margin:40px auto 0;'
+        '<div style="max-width:680px;margin:20px auto 0;'
         'background:#ffffff;border-radius:28px;padding:40px 44px 24px;'
         'box-shadow:0 24px 80px rgba(0,0,0,.35);position:relative;">'
         '<div style="position:absolute;top:0;left:0;right:0;height:7px;'
@@ -900,32 +883,30 @@ if not st.session_state.tutorial_done:
     )
     st.markdown(_modal_html, unsafe_allow_html=True)
 
-    # ── Navigation buttons: narrow centred columns matching card width ─────
-    # Use a 3-col layout with dead margins so buttons stay clustered below card
     _gap, _btn_area, _gap2 = st.columns([1, 4, 1])
     with _btn_area:
         btn_cols = st.columns([2, 1, 1, 2])
 
         with btn_cols[0]:
-            if st.button("⏭️ Skip Tutorial", use_container_width=True):
+            if st.button(t(lang, "skip_btn"), use_container_width=True):
                 st.session_state.tutorial_done = True
                 st.rerun()
 
         with btn_cols[1]:
             if step > 0:
-                if st.button("← Prev", use_container_width=True):
+                if st.button(t(lang, "prev_btn"), use_container_width=True):
                     st.session_state.tutorial_step -= 1
                     st.rerun()
 
         with btn_cols[2]:
             if step < TUTORIAL_STEPS - 1:
-                if st.button("Next →", type="primary", use_container_width=True):
+                if st.button(t(lang, "next_btn"), type="primary", use_container_width=True):
                     st.session_state.tutorial_step += 1
                     st.rerun()
 
         with btn_cols[3]:
             if step == TUTORIAL_STEPS - 1:
-                if st.button("✅ Let's Go!", type="primary", use_container_width=True):
+                if st.button(t(lang, "start_btn"), type="primary", use_container_width=True):
                     st.session_state.tutorial_done = True
                     st.rerun()
 
@@ -943,139 +924,176 @@ st.markdown(f"""
          alt="Anna-Setu Logo"/>
     <div>
       <h1 style="color:#ffffff !important;font-size:28px;font-weight:800;margin:0 0 4px;">Anna-Setu</h1>
-      <p style="color:#ffffff !important;font-size:14px;opacity:.92;margin:0;">Campus Food Rescue &amp; Bio-Recycling Network</p>
+      <p style="color:#ffffff !important;font-size:14px;opacity:.92;margin:0;">{t(lang, "hero_subtitle")}</p>
       <span class="hero-tag">🌿 1M1B · IBM SkillsBuild · AICTE · Pankhuri Govila</span>
     </div>
   </div>
   <div class="hero-stats">
-    <div class="hero-stat"><span class="num">6+</span><span class="lbl">SAMPLE SHELTERS</span></div>
-    <div class="hero-stat"><span class="num">10</span><span class="lbl">FSSAI RULES EMBEDDED</span></div>
-    <div class="hero-stat"><span class="num">45 min</span><span class="lbl">MAX DELIVERY TIME</span></div>
-    <div class="hero-stat"><span class="num">24h</span><span class="lbl">WASTE → SOIL CONDITIONER</span></div>
+    <div class="hero-stat"><span class="num">6+</span><span class="lbl">{t(lang, "stat_shelters")}</span></div>
+    <div class="hero-stat"><span class="num">10</span><span class="lbl">{t(lang, "stat_rules")}</span></div>
+    <div class="hero-stat"><span class="num">45 min</span><span class="lbl">{t(lang, "stat_transit")}</span></div>
+    <div class="hero-stat"><span class="num">24h</span><span class="lbl">{t(lang, "stat_compost")}</span></div>
   </div>
 </div>
 """, unsafe_allow_html=True)
 
-# small "restart tutorial" link
+# Restart tutorial + quick navigation bar
 restart_col, helper_col = st.columns([2.2, 3.8])
 with restart_col:
     st.markdown('<div class="restart-tutorial-container">', unsafe_allow_html=True)
-    if st.button("📖 Restart Interactive Tutorial", key="btn_restart_tutorial", help="See the step-by-step interactive walkthrough again", type="secondary"):
+    if st.button(t(lang, "restart_tutorial"), key="btn_restart_tutorial", help=t(lang, "restart_tutorial_help"), type="secondary"):
         st.session_state.tutorial_done = False
         st.session_state.tutorial_step = 0
         st.rerun()
     st.markdown('</div>', unsafe_allow_html=True)
 with helper_col:
-    st.markdown("""
+    st.markdown(f"""
 <div style="display:flex;align-items:center;height:100%;padding-top:6px;font-size:12.5px;color:#2e5939;">
-  <span>💡 <strong>Quick Tip:</strong> Select a meal type below to auto-fill details or query safety rules in real time.</span>
+  <span>{t(lang, "quick_tip")}</span>
 </div>
 """, unsafe_allow_html=True)
 
-st.markdown("<br>", unsafe_allow_html=True)
+st.markdown(
+    f'<div style="background:#ffffff;border:1px solid #d0ebd6;border-radius:14px;'
+    f'padding:8px 16px;margin-top:8px;font-size:12.5px;color:#1a472a;">'
+    f'{t(lang, "nav_strip")}</div>',
+    unsafe_allow_html=True,
+)
 
 # =============================================================================
-# FOUR TABS
+# FIVE TABS
 # =============================================================================
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
-    "🍛 Donate Surplus Food",
-    "🔮 Plan How Much to Cook",
-    "♻️ Plate-Waste Recycler",
-    "💬 Ask a Question",
-    "📖 Food Safety Rules"
-])
+_tab_labels = t(lang, "tabs")
+tab1, tab2, tab3, tab4, tab5 = st.tabs(_tab_labels)
 
 # =============================================================================
 # TAB 1 - DONATE SURPLUS FOOD
 # =============================================================================
 with tab1:
-    st.markdown("""
+    st.markdown(f"""
 <div class="section-card" style="background:#f1f8f1;border-left:4px solid #2e7d32;">
-  <strong>How to use:</strong> Fill in the details of what food is left over, or tap a demo scenario below.
-  The app applies FSSAI safety rules, matches the nearest sample shelter, and generates a WhatsApp advance notice.
+  {t(lang, "t1_howto")}
 </div>
 """, unsafe_allow_html=True)
 
-    # ── Demo scenario loader ──────────────────────────────────────────────────
-    if "demo_key" not in st.session_state:
-        st.session_state.demo_key = None
+    # Initialize Tab 1 session state keys cleanly so switching language preserves values
+    if "t1_meal" not in st.session_state:
+        _p0 = MEAL_PRESETS["Lunch"]
+        st.session_state.t1_meal = "Lunch"
+        st.session_state.t1_servings = _p0["servings"]
+        st.session_state.t1_item = _p0["item"]
+        st.session_state.t1_cat = _p0["cat"]
+        st.session_state.t1_stor = _p0["stor"]
+        st.session_state.t1_prep = _p0["time_prep"]
+        st.session_state.t1_assess = _p0["time_assess"]
+    if "t1_pickup" not in st.session_state:
+        st.session_state.t1_pickup = "Gate 2 - Rear Kitchen Entrance"
 
-    st.markdown('<div class="step-pill" style="background:linear-gradient(90deg,#555,#777);">🎬 Load a Demo Scenario</div>', unsafe_allow_html=True)
+    def _on_t1_meal_change():
+        m = st.session_state.t1_meal
+        pr = MEAL_PRESETS.get(m, MEAL_PRESETS["Lunch"])
+        st.session_state.t1_servings = pr["servings"]
+        st.session_state.t1_item = pr["item"]
+        st.session_state.t1_cat = pr["cat"]
+        st.session_state.t1_stor = pr["stor"]
+        st.session_state.t1_prep = pr["time_prep"]
+        st.session_state.t1_assess = pr["time_assess"]
+
+    # Demo scenario loader
+    st.markdown(f'<div class="step-pill" style="background:linear-gradient(90deg,#555,#777);">{t(lang, "t1_demo_hdr")}</div>', unsafe_allow_html=True)
     demo_cols = st.columns(3)
     for idx, (key, sc) in enumerate(DEMO_SCENARIOS.items()):
         with demo_cols[idx]:
-            if st.button(sc["label"], key=f"demo_{key}", help=sc["help"], use_container_width=True):
-                st.session_state.demo_key = key
-
-    active = DEMO_SCENARIOS.get(st.session_state.demo_key)
+            if st.button(t(lang, sc["label_key"]), key=f"demo_{key}", help=t(lang, sc["help_key"]), use_container_width=True):
+                st.session_state.t1_meal = sc["meal"]
+                st.session_state.t1_servings = sc["servings"]
+                st.session_state.t1_item = sc["item"]
+                st.session_state.t1_cat = sc["cat"]
+                st.session_state.t1_stor = sc["stor"]
+                st.session_state.t1_prep = sc["time_prep"]
+                st.session_state.t1_assess = sc["time_assess"]
+                st.rerun()
 
     col_input, col_output = st.columns([1, 1], gap="large")
 
     with col_input:
-        st.markdown('<div class="step-pill">📍 Step 1 - Where is the food coming from?</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="step-pill">{t(lang, "t1_step1")}</div>', unsafe_allow_html=True)
         with st.container(border=True):
             c_p1, c_p2 = st.columns(2)
             with c_p1:
-                facility_input = st.selectbox("Dining Facility", DINING_FACILITIES, index=0)
+                facility_input = st.selectbox(
+                    t(lang, "t1_facility"),
+                    options=FACILITY_KEYS,
+                    format_func=lambda k: t_opt(lang, "opt_facilities", k),
+                    key="t1_facility_sb",
+                )
             with c_p2:
-                origin_zone_choice = st.selectbox("City Zone (Lucknow)", [o[0] for o in ZONE_OPTIONS], index=0)
+                origin_zone_id = st.selectbox(
+                    t(lang, "t1_zone"),
+                    options=ZONE_IDS,
+                    format_func=lambda z: t_opt(lang, "opt_zones", z),
+                    key="t1_zone_sb",
+                )
             pickup_loc_input = st.text_input(
-                "Pickup Point (gate or entrance)",
-                value="Gate 2 - Rear Kitchen Entrance"
+                t(lang, "t1_pickup"),
+                key="t1_pickup",
             )
 
-        st.markdown('<div class="step-pill">🍽️ Step 2 - What food is left over?</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="step-pill">{t(lang, "t1_step2")}</div>', unsafe_allow_html=True)
         with st.container(border=True):
             c_m1, c_m2 = st.columns(2)
             with c_m1:
-                _meal_options = ["Lunch", "Dinner", "Breakfast", "Snacks / High Tea", "Other"]
-                _meal_default = active["meal"] if active else "Lunch"
                 meal_type_choice = st.selectbox(
-                    "Meal Type", _meal_options,
-                    index=_meal_options.index(_meal_default)
+                    t(lang, "t1_meal_type"),
+                    options=MEAL_KEYS,
+                    format_func=lambda m: t_opt(lang, "opt_meals", m),
+                    key="t1_meal",
+                    on_change=_on_t1_meal_change,
                 )
-            preset = MEAL_PRESETS.get(meal_type_choice, MEAL_PRESETS["Lunch"])
-            _servings_default = active["servings"] if active else preset["servings"]
             with c_m2:
                 servings_input = st.number_input(
-                    "Number of Servings Left",
-                    min_value=1, max_value=2000, value=_servings_default, step=5
+                    t(lang, "t1_servings"),
+                    min_value=1, max_value=2000, step=5,
+                    key="t1_servings",
                 )
             item_input = st.text_input(
-                "Food Items (describe briefly)",
-                value=active["item"] if active else preset["item"]
+                t(lang, "t1_food_items"),
+                key="t1_item",
             )
-            category_choice = st.selectbox(
-                "Food Type",
-                [o[0] for o in CATEGORY_OPTIONS],
-                index=active["category_idx"] if active else preset["category_idx"]
+            category_key = st.selectbox(
+                t(lang, "t1_category"),
+                options=CATEGORY_KEYS,
+                format_func=lambda c: t_opt(lang, "opt_categories", c),
+                key="t1_cat",
             )
             c_t1, c_t2 = st.columns(2)
             with c_t1:
                 time_prep_input = st.text_input(
-                    "Time Food Was Cooked (HH:MM)",
-                    value=active["time_prep"] if active else preset["time_prep"],
-                    help="24-hour format, e.g. 13:30 means 1:30 PM"
+                    t(lang, "t1_time_prep"),
+                    help=t(lang, "t1_time_prep_help"),
+                    key="t1_prep",
                 )
             with c_t2:
                 time_assess_input = st.text_input(
-                    "Current Time (HH:MM)",
-                    value=active["time_assess"] if active else preset["time_assess"],
-                    help="What time is it right now?"
+                    t(lang, "t1_time_curr"),
+                    help=t(lang, "t1_time_curr_help"),
+                    key="t1_assess",
                 )
             c_s1, c_s2 = st.columns(2)
             with c_s1:
-                storage_choice = st.selectbox(
-                    "How is the food stored right now?",
-                    [o[0] for o in STORAGE_OPTIONS],
-                    index=active["storage_idx"] if active else preset["storage_idx"]
+                storage_key = st.selectbox(
+                    t(lang, "t1_storage"),
+                    options=STORAGE_KEYS,
+                    format_func=lambda s: t_opt(lang, "opt_storages", s),
+                    key="t1_stor",
                 )
             with c_s2:
                 temp_input = st.number_input(
-                    "Food Temperature (°C) - Optional",
+                    t(lang, "t1_temp"),
                     min_value=0.0, max_value=100.0, value=None, step=0.5,
-                    placeholder="Leave blank if not measured",
-                    help="Measure with a thermometer. Leave blank if you have not measured."
+                    placeholder=t(lang, "t1_temp_ph"),
+                    help=t(lang, "t1_temp_help"),
+                    key="t1_temp_input",
                 )
             # Input validation
             _time_error = None
@@ -1084,32 +1102,20 @@ with tab1:
                 _tp = datetime.strptime(time_prep_input.strip(), "%H:%M")
                 _ta = datetime.strptime(time_assess_input.strip(), "%H:%M")
                 if _ta < _tp:
-                    _time_error = (
-                        "Current time is earlier than cooking time. "
-                        "If the food was cooked yesterday, that case is not yet supported - "
-                        "enter today's times only."
-                    )
+                    _time_error = t(lang, "t1_err_yesterday")
             except ValueError:
-                _time_error = "Enter times in HH:MM format, e.g. 13:30 for 1:30 PM."
-            storage_key_check = STORAGE_DICT[storage_choice]
-            if storage_key_check in ("hot_holding", "refrigerated") and (temp_input is None or temp_input == 0.0):
-                _temp_warning = (
-                    f"You selected {'hot-holding' if storage_key_check == 'hot_holding' else 'refrigerated'} storage. "
-                    "Please measure and enter the actual food temperature for an accurate verdict."
-                )
+                _time_error = t(lang, "t1_err_hhmm")
+            if storage_key in ("hot_holding", "refrigerated") and (temp_input is None or temp_input == 0.0):
+                _temp_warning = t(lang, "t1_warn_temp_hot" if storage_key == "hot_holding" else "t1_warn_temp_cold")
             if _time_error:
                 st.error(f"⏰ {_time_error}", icon="⚠️")
             if _temp_warning:
                 st.warning(f"🌡️ {_temp_warning}", icon="🌡️")
 
         # Live safety preview
-        st.markdown('<div class="step-pill">🔍 Step 3 - Live Safety Preview</div>', unsafe_allow_html=True)
-        category_key   = CATEGORY_DICT[category_choice]
-        storage_key    = STORAGE_DICT[storage_choice]
-        origin_zone_id = ZONE_DICT[origin_zone_choice]
-        temp_c_val     = float(temp_input) if (temp_input is not None) else None
+        st.markdown(f'<div class="step-pill">{t(lang, "t1_step3")}</div>', unsafe_allow_html=True)
+        temp_c_val = float(temp_input) if (temp_input is not None) else None
 
-        # Wrap in try/except so a malformed time entry does not crash the live preview.
         sync_data = None
         if not _time_error:
             try:
@@ -1129,33 +1135,29 @@ with tab1:
                 st.markdown(
                     f'<div style="background:#f0f7f2;border:1.5px solid #a8cfb0;border-radius:10px;'
                     f'padding:10px 14px;font-size:13px;color:#1a1a1a;margin-bottom:10px;">'
-                    f'<strong style="color:#1a7a3c;">📜 Safety Rule:</strong> {_rule_text}</div>',
+                    f'<strong style="color:#1a7a3c;">{t(lang, "t1_safety_rule")}</strong> {_rule_text}</div>',
                     unsafe_allow_html=True
                 )
                 st.markdown(
                     f'<div style="background:#f0f7f2;border:1.5px solid #a8cfb0;border-radius:10px;'
                     f'padding:10px 14px;font-size:13px;color:#1a1a1a;">'
-                    f'<strong style="color:#1a7a3c;">🏠 Nearest Shelter (illustrative sample data):</strong> {_shelter_text}</div>',
+                    f'<strong style="color:#1a7a3c;">{t(lang, "t1_nearest_shelter")}</strong> {_shelter_text}</div>',
                     unsafe_allow_html=True
                 )
-                st.caption(
-                    "⚠️ Preview does not include transit time. "
-                    "The final verdict (below) adds estimated delivery time and may differ."
-                )
+                st.caption(t(lang, "t1_preview_note"))
             else:
-                st.info("Enter valid times above (HH:MM format) to see the live safety preview.")
+                st.info(t(lang, "t1_preview_invalid"))
 
         run_button = st.button(
-            "✅ Check if This Food Can Be Donated",
+            t(lang, "t1_check_btn"),
             type="primary", use_container_width=True
         )
 
     with col_output:
-        st.markdown("### Results")
+        st.markdown(t(lang, "t1_results_hdr"))
         if run_button:
-            # Block submission if time inputs are invalid
             if _time_error:
-                st.error("Fix the time inputs on the left before running the check.", icon="⚠️")
+                st.error(t(lang, "t1_err_fix_times"), icon="⚠️")
             else:
                 _shelter_display = (
                     sync_data["ai_matched_shelter"]
@@ -1174,112 +1176,112 @@ with tab1:
                 timeline  = eval_data["timeline"]
                 status    = eval_data["status"]
 
-                # Capacity warning (shown above verdict for all compliant batches)
                 _shelter_obj = res.get("shelter_details") or {}
                 _shelter_cap = _shelter_obj.get("capacity_servings", 0) if _shelter_obj else 0
                 if _shelter_cap and int(servings_input) > _shelter_cap and status != "NON_COMPLIANT_REJECTED":
                     st.warning(
-                        f"⚠️ **Capacity mismatch:** {int(servings_input)} servings requested but "
-                        f"{_shelter_obj.get('name','this shelter')} can receive only {_shelter_cap}. "
-                        "Consider splitting the batch between two shelters.",
-                        icon="🏠"
+                        t(lang, "t1_cap_warn").format(
+                            servings=int(servings_input),
+                            name=_shelter_obj.get("name", "this shelter"),
+                            cap=_shelter_cap,
+                        ),
+                        icon="🏠",
                     )
 
-                # ── Verdict banner (badge already contains emoji - no separate icon) ──
                 safe_until = timeline.get("safe_pickup_by", "N/A")
                 _remaining = timeline.get("max_allowed_minutes", 240) - timeline.get("total_exposure_minutes", 0)
+                _loc_badge = localize_verdict_badge(status, eval_data["badge"], lang)
+
                 if status == "COMPLIANT_SAFE":
                     st.markdown(f"""
 <div style="background:#1b5e20;border-radius:16px;padding:20px 24px;margin-bottom:16px;text-align:center;">
-  <div style="font-size:22px;font-weight:800;color:#ffffff;">{eval_data['badge']}</div>
-  <div style="font-size:14px;color:#a5d6a7;margin-top:6px;">Safe until <strong style="color:#ffffff;">{safe_until}</strong> &nbsp;·&nbsp; <strong style="color:#ffffff;">{_remaining} min remaining</strong></div>
+  <div style="font-size:22px;font-weight:800;color:#ffffff;">{_loc_badge}</div>
+  <div style="font-size:14px;color:#a5d6a7;margin-top:6px;">{t(lang, "t1_safe_until")} <strong style="color:#ffffff;">{safe_until}</strong> &nbsp;·&nbsp; <strong style="color:#ffffff;">{_remaining} {t(lang, "t1_min_rem")}</strong></div>
   <div style="font-size:13px;color:#c8e6c9;margin-top:8px;">{eval_data['reason']}</div>
 </div>""", unsafe_allow_html=True)
                 elif status == "COMPLIANT_URGENT":
                     st.markdown(f"""
 <div style="background:#e65100;border-radius:16px;padding:20px 24px;margin-bottom:16px;text-align:center;">
-  <div style="font-size:22px;font-weight:800;color:#ffffff;">{eval_data['badge']}</div>
-  <div style="font-size:14px;color:#ffe0b2;margin-top:6px;">Act now - safe until <strong style="color:#ffffff;">{safe_until}</strong> &nbsp;·&nbsp; <strong style="color:#ffffff;">{_remaining} min remaining</strong></div>
+  <div style="font-size:22px;font-weight:800;color:#ffffff;">{_loc_badge}</div>
+  <div style="font-size:14px;color:#ffe0b2;margin-top:6px;">{t(lang, "t1_act_now")} <strong style="color:#ffffff;">{safe_until}</strong> &nbsp;·&nbsp; <strong style="color:#ffffff;">{_remaining} {t(lang, "t1_min_rem")}</strong></div>
   <div style="font-size:13px;color:#ffccbc;margin-top:8px;">{eval_data['reason']}</div>
 </div>""", unsafe_allow_html=True)
                 else:
-                    _reject_shelter = "No shelter match - food cannot be donated"
                     st.markdown(f"""
 <div style="background:#b71c1c;border-radius:16px;padding:20px 24px;margin-bottom:16px;text-align:center;">
-  <div style="font-size:22px;font-weight:800;color:#ffffff;">{eval_data['badge']}</div>
-  <div style="font-size:14px;color:#ffcdd2;margin-top:6px;">{_reject_shelter}</div>
+  <div style="font-size:22px;font-weight:800;color:#ffffff;">{_loc_badge}</div>
+  <div style="font-size:14px;color:#ffcdd2;margin-top:6px;">{t(lang, "t1_no_shelter")}</div>
   <div style="font-size:13px;color:#ef9a9a;margin-top:8px;">{eval_data['reason']}</div>
 </div>""", unsafe_allow_html=True)
 
                 if eval_data.get("temp_summary") and eval_data["temp_summary"] != "NOT MEASURED":
-                    st.warning(f"🌡️ **Temperature:** {eval_data['temp_summary']}")
+                    st.warning(f"{t(lang, 't1_temp_lbl')} {eval_data['temp_summary']}")
 
-                # ── Time metrics ───────────────────────────────────────────
+                _u = t(lang, "t1_m_unit")
                 m1, m2, m3, m4 = st.columns(4)
-                m1.metric("Time Since Cooking",  f"{timeline['elapsed_minutes']} min")
-                m2.metric("Delivery Time",       f"{timeline['transit_minutes']} min")
-                m3.metric("Total Time Out",      f"{timeline['total_exposure_minutes']} min")
-                m4.metric("Remaining Window",    f"{_remaining} min",
-                          help=f"Limit {timeline.get('max_allowed_minutes',240)} min − {timeline['total_exposure_minutes']} min used = {_remaining} min left")
+                m1.metric(t(lang, "t1_m_elapsed"),   f"{timeline['elapsed_minutes']} {_u}")
+                m2.metric(t(lang, "t1_m_delivery"),  f"{timeline['transit_minutes']} {_u}")
+                m3.metric(t(lang, "t1_m_total"),     f"{timeline['total_exposure_minutes']} {_u}")
+                m4.metric(
+                    t(lang, "t1_m_remaining"),
+                    f"{_remaining} {_u}",
+                    help=f"{timeline.get('max_allowed_minutes',240)} - {timeline['total_exposure_minutes']} = {_remaining} {_u}",
+                )
 
-                # ── WhatsApp alert in expander ─────────────────────────────
-                with st.expander("📱 WhatsApp Advance Notice - tap to copy", expanded=True):
-                    st.caption(
-                        "Copy this message and send via WhatsApp to give the shelter advance notice "
-                        "as required by FSSAI Surplus Food Regulations 2019."
-                    )
-                    st.code(res["broadcast_message"], language="markdown")
+                _full_loc_str = f"{facility_input} ({pickup_loc_input})" if facility_input else pickup_loc_input
+                _localized_wa = localize_whatsapp_alert(
+                    raw_alert=res["broadcast_message"],
+                    status=status,
+                    shelter_name=_shelter_obj.get("name", eval_data["parameters"]["shelter"]),
+                    item=item_input,
+                    servings=int(servings_input),
+                    time_prepared=time_prep_input,
+                    safe_until=safe_until,
+                    full_loc=_full_loc_str,
+                    reason_en=eval_data["reason"],
+                    action_en=eval_data["lnn_action"],
+                    lang=lang,
+                )
 
-                # ── Rules ──────────────────────────────────────────────────
-                with st.expander("📜 Food Safety Rules That Apply", expanded=False):
+                with st.expander(t(lang, "t1_exp_wa"), expanded=True):
+                    st.caption(t(lang, "t1_exp_wa_cap"))
+                    st.code(_localized_wa, language="markdown")
+
+                with st.expander(t(lang, "t1_exp_rules"), expanded=False):
                     for rule in eval_data.get("retrieved_rules", []):
                         st.markdown(f"**[{rule.get('id')}] {rule.get('clause')}**")
                         st.info(f"\"{rule.get('text')}\"")
 
-                # ── Manifest ───────────────────────────────────────────────
-                with st.expander("📑 Handover Record (FSSAI Schedule II fields)", expanded=False):
-                    st.markdown(
-                        "_Decision-support tool only. Mess manager remains accountable as FBO. "
-                        "Add batch number, best-before date and recipient FSSAI registration before filing._"
-                    )
+                with st.expander(t(lang, "t1_exp_manifest"), expanded=False):
+                    st.markdown(t(lang, "t1_exp_manifest_note"))
                     st.code(res["audit_manifest"], language="text")
         else:
-            st.markdown("""
+            _t1_cards_html = "".join([
+                f'<div style="background:#f4f9f5;border:1px solid #d8ebd9;border-radius:12px;padding:12px 14px;">'
+                f'<div style="font-size:12px;font-weight:700;color:#1a7a3c;margin-bottom:3px;">{ct}</div>'
+                f'<div style="font-size:11px;color:#333;line-height:1.5;">{cd}</div></div>'
+                for ct, cd in t(lang, "t1_empty_cards")
+            ])
+            st.markdown(f"""
 <div class="section-card" style="padding:22px 24px;border:1.5px solid #cce5d2;border-radius:20px;background:#ffffff;">
   <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;">
     <div style="width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#1a7a3c,#2a9d50);display:flex;align-items:center;justify-content:center;color:#ffffff;font-size:20px;">🛡️</div>
     <div>
-      <h4 style="margin:0;font-size:15px;font-weight:800;color:#0d4a22;">Rule-Based Safety Engine</h4>
-      <p style="margin:0;font-size:12px;color:#4a6b51;">FSSAI Surplus Food Regulations 2019 - deterministic rules, keyword-matched clause retrieval</p>
+      <h4 style="margin:0;font-size:15px;font-weight:800;color:#0d4a22;">{t(lang, "t1_empty_title")}</h4>
+      <p style="margin:0;font-size:12px;color:#4a6b51;">{t(lang, "t1_empty_sub")}</p>
     </div>
   </div>
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
-    <div style="background:#f4f9f5;border:1px solid #d8ebd9;border-radius:12px;padding:12px 14px;">
-      <div style="font-size:12px;font-weight:700;color:#1a7a3c;margin-bottom:3px;">🟢🟡🔴 Verdict Banner</div>
-      <div style="font-size:11px;color:#333;line-height:1.5;">Large coloured banner with "Safe until HH:MM" shown first.</div>
-    </div>
-    <div style="background:#f4f9f5;border:1px solid #d8ebd9;border-radius:12px;padding:12px 14px;">
-      <div style="font-size:12px;font-weight:700;color:#1a7a3c;margin-bottom:3px;">📍 Sample Shelter Match</div>
-      <div style="font-size:11px;color:#333;line-height:1.5;">Nearest sample shelter matched by zone. Confirm availability before dispatch.</div>
-    </div>
-    <div style="background:#f4f9f5;border:1px solid #d8ebd9;border-radius:12px;padding:12px 14px;">
-      <div style="font-size:12px;font-weight:700;color:#1a7a3c;margin-bottom:3px;">📱 WhatsApp Advance Notice</div>
-      <div style="font-size:11px;color:#333;line-height:1.5;">Ready-to-copy advance notice message per FSSAI requirements.</div>
-    </div>
-    <div style="background:#f4f9f5;border:1px solid #d8ebd9;border-radius:12px;padding:12px 14px;">
-      <div style="font-size:12px;font-weight:700;color:#1a7a3c;margin-bottom:3px;">📑 Schedule II Record</div>
-      <div style="font-size:11px;color:#333;line-height:1.5;">Draft FSSAI Schedule II handover record - add batch/best-before before filing.</div>
-    </div>
+    {_t1_cards_html}
   </div>
   <div style="background:#eaf6ec;border:1.5px dashed #a8cfb0;border-radius:12px;padding:14px;text-align:center;">
     <div style="font-size:22px;margin-bottom:4px;">👈</div>
-    <div style="font-weight:700;color:#0d4a22;font-size:13px;margin-bottom:2px;">Fill the form or tap a demo scenario above</div>
-    <div style="font-size:11px;color:#55785c;">Then click <strong>"Check if This Food Can Be Donated"</strong></div>
+    <div style="font-weight:700;color:#0d4a22;font-size:13px;margin-bottom:2px;">{t(lang, "t1_empty_cta_t")}</div>
+    <div style="font-size:11px;color:#55785c;">{t(lang, "t1_empty_cta_s")}</div>
   </div>
   <div style="margin-top:12px;padding:10px 14px;background:#fff8e1;border-radius:10px;border-left:3px solid #f9a825;">
     <div style="font-size:11px;color:#5d4037;line-height:1.6;">
-      <strong>About shelter data:</strong> Shelters shown are sample/illustrative data.
-      Confirm FSSAI registration, live capacity and acceptance before dispatching food.
+      {t(lang, "t1_empty_shelter_note")}
     </div>
   </div>
 </div>
@@ -1289,56 +1291,69 @@ with tab1:
 # TAB 2 - PLAN HOW MUCH TO COOK
 # =============================================================================
 with tab2:
-    st.markdown("""
+    st.markdown(f"""
 <div class="section-card" style="background:#fffde7;border-left:4px solid #f9a825;">
-  <strong>How to use:</strong> Tell the app about today - the day of the week, weather, and exam schedule.
-  It predicts how many students will actually eat, so you cook the right amount
-  and avoid waste before it starts.
+  {t(lang, "t2_howto")}
 </div>
 """, unsafe_allow_html=True)
 
     col_d1, col_d2 = st.columns([1, 1], gap="large")
 
     with col_d1:
-        st.markdown('<div class="step-pill">📝 Tell Us About Today</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="step-pill">{t(lang, "t2_step")}</div>', unsafe_allow_html=True)
         with st.container(border=True):
             enrolled_input = st.number_input(
-                "Total Students Signed Up for Dining",
-                min_value=100, max_value=5000, value=1200, step=50
+                t(lang, "t2_enrolled"),
+                min_value=100, max_value=5000, value=1200, step=50,
+                key="t2_enrolled_ni",
             )
             c_m1, c_m2 = st.columns(2)
             with c_m1:
-                meal_input = st.selectbox("Which Meal?", ["Lunch", "Dinner", "Breakfast"])
+                meal_input = st.selectbox(
+                    t(lang, "t2_which_meal"),
+                    options=PLAN_MEAL_KEYS,
+                    format_func=lambda m: t_opt(lang, "opt_meals", m),
+                    key="t2_meal_sb",
+                )
             with c_m2:
                 day_input = st.selectbox(
-                    "Day of the Week",
-                    ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"], index=2
+                    t(lang, "t2_day"),
+                    options=DAY_KEYS,
+                    index=2,
+                    format_func=lambda d: t_opt(lang, "opt_days", d),
+                    key="t2_day_sb",
                 )
             c_c1, c_c2 = st.columns(2)
             with c_c1:
                 cal_input = st.selectbox(
-                    "What's Happening on Campus?",
-                    ["Regular Academic Day","Exam Week (High Attendance)","Weekend / Pre-Holiday","Post-Exam / Festival Eve"]
+                    t(lang, "t2_campus"),
+                    options=CALENDAR_KEYS,
+                    format_func=lambda c: t_opt(lang, "opt_calendar", c),
+                    key="t2_cal_sb",
                 )
             with c_c2:
                 weather_input = st.selectbox(
-                    "Today's Weather",
-                    ["Clear & Mild (~24°C)","Very Hot Summer (>38°C)","Monsoon / Heavy Rain","Cold Winter (~12°C)"]
+                    t(lang, "t2_weather"),
+                    options=WEATHER_KEYS,
+                    format_func=lambda w: t_opt(lang, "opt_weather", w),
+                    key="t2_weather_sb",
                 )
             base_rate_input = st.slider(
-                "Usual Attendance Rate (%)", min_value=50, max_value=100, value=85, step=1,
-                help="Set this from your dining hall swipe logs or registration data."
+                t(lang, "t2_att_rate"), min_value=50, max_value=100, value=85, step=1,
+                help=t(lang, "t2_att_help"),
+                key="t2_rate_sl",
             )
-            st.caption("Attendance rate hint: check your canteen swipe-card log for the last 4 weeks.")
+            st.caption(t(lang, "t2_att_cap"))
             baseline_buffer_pct = st.slider(
-                "Your Kitchen's Current Overproduction Buffer (%)",
+                t(lang, "t2_buf_pct"),
                 min_value=0, max_value=50, value=25, step=5,
-                help="How much extra do you currently cook beyond expected attendance? Default 25% is a common campus mess buffer."
+                help=t(lang, "t2_buf_help"),
+                key="t2_buf_sl",
             )
-        btn_demand = st.button("🔮 Show Me How Much to Cook", type="primary", use_container_width=True)
+        btn_demand = st.button(t(lang, "t2_btn"), type="primary", use_container_width=True)
 
     with col_d2:
-        st.markdown("### Today's Cooking Plan")
+        st.markdown(t(lang, "t2_plan_hdr"))
         if btn_demand:
             _buf = baseline_buffer_pct / 100.0
             d_res = pipeline.predict_meal_demand(
@@ -1349,73 +1364,62 @@ with tab2:
             _traditional = int(d_res['predicted_turnout_students'] * (1 + _buf))
             _prevented = max(0, _traditional - d_res['recommended_cooking_target'])
             st.success(
-                f"**Expected Students Today:** {d_res['predicted_turnout_students']} "
-                f"({d_res['turnout_rate_pct']:.1f}% attendance)\n\n"
-                f"**Cook This Many Portions:** **{d_res['recommended_cooking_target']}** "
-                f"(instead of {_traditional} using your {baseline_buffer_pct}% buffer)"
+                t(lang, "t2_success").format(
+                    turnout=d_res['predicted_turnout_students'],
+                    rate=d_res['turnout_rate_pct'],
+                    target=d_res['recommended_cooking_target'],
+                    trad=_traditional,
+                    buf=baseline_buffer_pct,
+                )
             )
-            st.caption(
-                f"Modelled estimate. 'Without App' baseline = expected students × (1 + {baseline_buffer_pct}%). "
-                "Attendance uses fixed day-of-week and weather multipliers, not regression-trained data. "
-                "Actual savings depend on your kitchen's real baseline - adjust the buffer slider above."
-            )
-            # Money and water computed from the same _prevented variable used for the meals metric
-            # so all three numbers on screen are consistent.
+            st.caption(t(lang, "t2_model_cap").format(buf=baseline_buffer_pct))
+
             _money_saved = _prevented * 42.50
             dm1, dm2, dm3 = st.columns(3)
-            dm1.metric("Meals of Waste Prevented",
-                       f"{_prevented}",
-                       help=f"vs. your {baseline_buffer_pct}% buffer baseline")
-            dm2.metric("Money Saved",               f"Rs.{_money_saved:,.2f}")
-            dm3.metric("Water Saved",               f"{_prevented * 266:,.0f} L")
-            st.caption(
-                "Water factor: 266 L per meal = 0.35 kg/meal × 760 L/kg (Mekonnen & Hoekstra 2011). "
-                "Track B uses the same 760 L/kg applied to kg of food waste - same factor, different input unit."
-            )
-            st.info(
-                "ℹ️ **Note:** 'Meals prevented' counts overproduction avoided at the cooking stage. "
-                "'Meals rescued' (Track A) counts already-cooked surplus redirected to shelters. "
-                "These are measured at different points in the food chain - no double counting."
-            )
+            dm1.metric(t(lang, "t2_m_prev"), f"{_prevented}")
+            dm2.metric(t(lang, "t2_m_money"), f"Rs.{_money_saved:,.2f}")
+            dm3.metric(t(lang, "t2_m_water"), f"{_prevented * 266:,.0f} L")
+            st.caption(t(lang, "t2_water_cap"))
+            st.info(t(lang, "t2_nodouble"))
             st.write("---")
-            st.markdown("#### Ingredients to Buy / Prepare (kg)")
+            st.markdown(t(lang, "t2_ing_hdr"))
             ing = d_res["ingredient_breakdown_kg"]
             _buf_factor = 1 + _buf
-            # Saved = buffer overhead removed = With App × buf (not buf/buf_factor)
+            _c_ing = t(lang, "t2_col_ing")
+            _c_wo  = t(lang, "t2_col_without")
+            _c_wi  = t(lang, "t2_col_with")
+            _c_sav = t(lang, "t2_col_saved")
             rows = [
-                {"Ingredient": "Rice & Grains",  "Without App (kg)": round(ing['rice_or_grains_kg']*_buf_factor,1),   "With App (kg)": round(ing['rice_or_grains_kg'],1),   "Saved (kg)": round(ing['rice_or_grains_kg']*_buf,1)},
-                {"Ingredient": "Lentils / Dal",  "Without App (kg)": round(ing['dal_or_lentils_kg']*_buf_factor,1),   "With App (kg)": round(ing['dal_or_lentils_kg'],1),   "Saved (kg)": round(ing['dal_or_lentils_kg']*_buf,1)},
-                {"Ingredient": "Vegetables",      "Without App (kg)": round(ing['vegetables_kg']*_buf_factor,1),        "With App (kg)": round(ing['vegetables_kg'],1),        "Saved (kg)": round(ing['vegetables_kg']*_buf,1)},
-                {"Ingredient": "Cooking Oil",     "Without App (kg)": round(ing['cooking_oil_kg']*_buf_factor,1),       "With App (kg)": round(ing['cooking_oil_kg'],1),       "Saved (kg)": round(ing['cooking_oil_kg']*_buf,1)},
-                {"Ingredient": "Dairy / Paneer",  "Without App (kg)": round(ing['dairy_or_paneer_kg']*_buf_factor,1),   "With App (kg)": round(ing['dairy_or_paneer_kg'],1),   "Saved (kg)": round(ing['dairy_or_paneer_kg']*_buf,1)},
-                {"Ingredient": "Spices & Salt",   "Without App (kg)": round(ing['spices_kg']*_buf_factor,1),            "With App (kg)": round(ing['spices_kg'],1),            "Saved (kg)": round(ing['spices_kg']*_buf,1)},
+                {_c_ing: t_opt(lang, "opt_ingredients", "rice"),   _c_wo: round(ing['rice_or_grains_kg']*_buf_factor,1),  _c_wi: round(ing['rice_or_grains_kg'],1),  _c_sav: round(ing['rice_or_grains_kg']*_buf,1)},
+                {_c_ing: t_opt(lang, "opt_ingredients", "dal"),    _c_wo: round(ing['dal_or_lentils_kg']*_buf_factor,1),  _c_wi: round(ing['dal_or_lentils_kg'],1),  _c_sav: round(ing['dal_or_lentils_kg']*_buf,1)},
+                {_c_ing: t_opt(lang, "opt_ingredients", "veg"),    _c_wo: round(ing['vegetables_kg']*_buf_factor,1),      _c_wi: round(ing['vegetables_kg'],1),      _c_sav: round(ing['vegetables_kg']*_buf,1)},
+                {_c_ing: t_opt(lang, "opt_ingredients", "oil"),    _c_wo: round(ing['cooking_oil_kg']*_buf_factor,1),     _c_wi: round(ing['cooking_oil_kg'],1),     _c_sav: round(ing['cooking_oil_kg']*_buf,1)},
+                {_c_ing: t_opt(lang, "opt_ingredients", "dairy"),  _c_wo: round(ing['dairy_or_paneer_kg']*_buf_factor,1), _c_wi: round(ing['dairy_or_paneer_kg'],1), _c_sav: round(ing['dairy_or_paneer_kg']*_buf,1)},
+                {_c_ing: t_opt(lang, "opt_ingredients", "spices"), _c_wo: round(ing['spices_kg']*_buf_factor,1),          _c_wi: round(ing['spices_kg'],1),          _c_sav: round(ing['spices_kg']*_buf,1)},
             ]
-            # Totals row - no markdown in dataframe cells
             rows.append({
-                "Ingredient": "TOTAL",
-                "Without App (kg)": round(sum(r["Without App (kg)"] for r in rows), 1),
-                "With App (kg)":    round(sum(r["With App (kg)"]    for r in rows), 1),
-                "Saved (kg)":       round(sum(r["Saved (kg)"]       for r in rows), 1),
+                _c_ing: t_opt(lang, "opt_ingredients", "total"),
+                _c_wo:  round(sum(r[_c_wo]  for r in rows), 1),
+                _c_wi:  round(sum(r[_c_wi]  for r in rows), 1),
+                _c_sav: round(sum(r[_c_sav] for r in rows), 1),
             })
             df_ing = pd.DataFrame(rows)
             st.dataframe(df_ing, use_container_width=True, hide_index=True)
-            st.caption(
-                f"'Without App' assumes your {baseline_buffer_pct}% overproduction buffer. "
-                "'Saved' = Without App minus With App. Modelled estimates only."
-            )
-            # Prominent kitchen instruction card - built from the same _prevented / _money_saved
-            # variables shown in the metrics above, so the numbers always agree on screen.
-            _rec_text = (
-                f"Prepare {d_res['recommended_cooking_target']} portions for "
-                f"{meal_input.title()} "
-                f"({d_res['predicted_turnout_students']} expected diners + 5% safety buffer). "
-                f"Saves ~{_prevented} surplus meals vs. your {baseline_buffer_pct}% buffer "
-                f"(Rs.{_money_saved:,.2f} and {_prevented * 266:,.0f} L water)."
+            st.caption(t(lang, "t2_ing_cap").format(buf=baseline_buffer_pct))
+
+            _rec_text = t(lang, "t2_kitchen_msg").format(
+                target=d_res['recommended_cooking_target'],
+                meal=t_opt(lang, "opt_meals", meal_input),
+                turnout=d_res['predicted_turnout_students'],
+                prev=_prevented,
+                buf=baseline_buffer_pct,
+                money=_money_saved,
+                water=_prevented * 266,
             )
             st.markdown(f"""
 <div style="background:#1b5e20;border-radius:14px;padding:18px 22px;margin-top:12px;">
   <div style="font-size:13px;font-weight:700;color:#a5d6a7;margin-bottom:4px;">
-    👨‍🍳 KITCHEN INSTRUCTION FOR TODAY
+    {t(lang, "t2_kitchen_hdr")}
   </div>
   <div style="font-size:17px;font-weight:800;color:#ffffff;line-height:1.5;">
     {_rec_text}
@@ -1423,39 +1427,28 @@ with tab2:
 </div>
 """, unsafe_allow_html=True)
         else:
-            st.markdown("""
+            _t2_cards_html = "".join([
+                f'<div style="background:#fefce8;border:1px solid #fef08a;border-radius:14px;padding:14px 16px;">'
+                f'<div style="font-size:13px;font-weight:700;color:#854d0e;margin-bottom:4px;">{ct}</div>'
+                f'<div style="font-size:12px;color:#333;line-height:1.5;">{cd}</div></div>'
+                for ct, cd in t(lang, "t2_empty_cards")
+            ])
+            st.markdown(f"""
 <div class="section-card" style="padding:26px 24px;border:1.5px solid #f0dfb4;border-radius:20px;box-shadow:0 6px 24px rgba(249,168,37,.06);background:#ffffff;">
   <div style="display:flex;align-items:center;gap:12px;margin-bottom:18px;">
     <div style="width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#f59e0b,#d97706);display:flex;align-items:center;justify-content:center;color:#ffffff;font-size:22px;box-shadow:0 3px 8px rgba(217,119,6,.3);">🔮</div>
     <div>
-      <h4 style="margin:0;font-size:16px;font-weight:800;color:#92400e;">Meal Demand Estimator</h4>
-      <p style="margin:0;font-size:12px;color:#78350f;">Attendance multipliers for day, weather &amp; academic calendar - modelled, not regression-trained</p>
+      <h4 style="margin:0;font-size:16px;font-weight:800;color:#92400e;">{t(lang, "t2_empty_title")}</h4>
+      <p style="margin:0;font-size:12px;color:#78350f;">{t(lang, "t2_empty_sub")}</p>
     </div>
   </div>
-  
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:20px;">
-    <div style="background:#fefce8;border:1px solid #fef08a;border-radius:14px;padding:14px 16px;">
-      <div style="font-size:13px;font-weight:700;color:#854d0e;margin-bottom:4px;">👥 Attendance Estimate</div>
-      <div style="font-size:12px;color:#333;line-height:1.5;">Estimates dining hall turnout using fixed multipliers for exams, weather, and day of week.</div>
-    </div>
-    <div style="background:#fefce8;border:1px solid #fef08a;border-radius:14px;padding:14px 16px;">
-      <div style="font-size:13px;font-weight:700;color:#854d0e;margin-bottom:4px;">🍲 Portions Target</div>
-      <div style="font-size:12px;color:#333;line-height:1.5;">Calculates exact portions to cook to prevent overproduction surplus.</div>
-    </div>
-    <div style="background:#fefce8;border:1px solid #fef08a;border-radius:14px;padding:14px 16px;">
-      <div style="font-size:13px;font-weight:700;color:#854d0e;margin-bottom:4px;">💰 Cost &amp; Water Savings</div>
-      <div style="font-size:12px;color:#333;line-height:1.5;">Computes rupee budget savings and agricultural water saved.</div>
-    </div>
-    <div style="background:#fefce8;border:1px solid #fef08a;border-radius:14px;padding:14px 16px;">
-      <div style="font-size:13px;font-weight:700;color:#854d0e;margin-bottom:4px;">📊 Ingredient Breakdown</div>
-      <div style="font-size:12px;color:#333;line-height:1.5;">Generates precise kg procurement requisitions across 6 food categories.</div>
-    </div>
+    {_t2_cards_html}
   </div>
-
   <div style="background:linear-gradient(135deg, #fefce8 0%, #fef9c3 100%);border:1.5px dashed #ca8a04;border-radius:14px;padding:16px;text-align:center;">
     <div style="font-size:24px;margin-bottom:6px;">👈</div>
-    <div style="font-weight:700;color:#713f12;font-size:13.5px;margin-bottom:2px;">Enter dining parameters on the left</div>
-    <div style="font-size:12px;color:#854d0e;">Click <strong>"Show Me How Much to Cook"</strong> to run predictive analytics.</div>
+    <div style="font-weight:700;color:#713f12;font-size:13.5px;margin-bottom:2px;">{t(lang, "t2_empty_cta_t")}</div>
+    <div style="font-size:12px;color:#854d0e;">{t(lang, "t2_empty_cta_s")}</div>
   </div>
 </div>
 """, unsafe_allow_html=True)
@@ -1464,110 +1457,91 @@ with tab2:
 # TAB 3 - PLATE-WASTE RECYCLER
 # =============================================================================
 with tab3:
-    st.markdown("""
+    st.markdown(f"""
 <div class="section-card" style="background:#f1f8f1;border-left:4px solid #388e3c;">
-  <strong>How to use:</strong> Enter how much food a student left on their plate.
-  See the environmental impact and how the kiosk converts those scraps into fertilizer -
-  nothing goes to landfill.
+  {t(lang, "t3_howto")}
 </div>
 """, unsafe_allow_html=True)
 
     col_b1, col_b2 = st.columns([1, 1], gap="large")
 
     with col_b1:
-        st.markdown('<div class="step-pill">🍽️ Simulate a Student Returning Their Tray</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="step-pill">{t(lang, "t3_sim_hdr")}</div>', unsafe_allow_html=True)
         with st.container(border=True):
             sim_hostel_block = st.selectbox(
-                "Hostel Block",
-                ["Block A (Boys)", "Block B (Girls)", "Block C (International)", "Day Scholar Dining"]
+                t(lang, "t3_hostel"),
+                options=HOSTEL_BLOCK_KEYS,
+                format_func=lambda b: t_opt(lang, "opt_hostel_blocks", b),
+                key="t3_block_sb",
             )
-            sim_waste_grams  = st.slider("Food Left on Plate (grams)", min_value=0, max_value=450, value=175, step=5)
+            sim_waste_grams  = st.slider(
+                t(lang, "t3_slider"),
+                min_value=0, max_value=450, value=175, step=5,
+                key="t3_grams_sl",
+            )
             sim_daily_diners = st.number_input(
-                "Total Diners in This Dining Hall Per Day",
-                min_value=100, max_value=5000, value=850, step=50
+                t(lang, "t3_diners"),
+                min_value=100, max_value=5000, value=850, step=50,
+                key="t3_diners_ni",
             )
 
         sim_water_liters = (sim_waste_grams / 1000.0) * 760.0
         sim_co2e_grams   = (sim_waste_grams / 1000.0) * 2300.0
+        sim_block_msg    = t_opt(lang, "block_messages", sim_hostel_block)
+        sim_block_disp   = t_opt(lang, "opt_hostel_blocks", sim_hostel_block)
 
-        block_messages = {
-            "Block A (Boys)": "91% clean plates this week - great job!",
-            "Block B (Girls)": "94% clean plates this week - ranked #1 on campus!",
-            "Block C (International)": "89% clean plates this week - top 3 on campus!",
-            "Day Scholar Dining": "87% clean plates this week - keep improving!"
-        }
-        sim_block_msg = block_messages.get(sim_hostel_block, "91% clean plates this week - great job!")
-
-        st.markdown('<div class="step-pill" style="margin-top:14px;">📺 What the Student Sees on the Kiosk Screen</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="step-pill" style="margin-top:14px;">{t(lang, "t3_kiosk_hdr")}</div>', unsafe_allow_html=True)
         st.markdown(f"""
 <div class="kiosk-screen" style="background:linear-gradient(135deg, #0d4a22 0%, #155724 100%);border-radius:18px;padding:22px 26px;color:#ffffff !important;font-size:14.5px;line-height:1.8;box-shadow:0 6px 20px rgba(13,74,34,.35);border:1.5px solid rgba(255,255,255,.18);">
   <div style="font-size:19px;font-weight:800;color:#ffd54f !important;margin-bottom:12px;">
-    Hey! You left <strong class="kiosk-gold" style="color:#ffd54f !important;font-weight:800;">{sim_waste_grams}g</strong> <span style="color:#ffd54f !important;">of food on your plate.</span>
+    {t(lang, "t3_kiosk_hey")} <strong class="kiosk-gold" style="color:#ffd54f !important;font-weight:800;">{sim_waste_grams}g</strong> <span style="color:#ffd54f !important;">{t(lang, "t3_kiosk_plate")}</span>
   </div>
   <div style="color:#ffffff !important;margin-bottom:6px;">
-    💧 <strong style="color:#ffffff !important;">Water wasted:</strong> <span style="color:#ffffff !important;">~{sim_water_liters:.1f} litres</span>
-    <span class="kiosk-subtext" style="color:#d1e7dd !important;font-size:12.5px;">(water used to grow this food)</span>
+    💧 <strong style="color:#ffffff !important;">{t(lang, "t3_kiosk_water")}</strong> <span style="color:#ffffff !important;">~{sim_water_liters:.1f} {t(lang, "t3_kiosk_litres")}</span>
+    <span class="kiosk-subtext" style="color:#d1e7dd !important;font-size:12.5px;">{t(lang, "t3_kiosk_water_sub")}</span>
   </div>
   <div style="color:#ffffff !important;margin-bottom:6px;">
-    🌍 <strong style="color:#ffffff !important;">Carbon footprint:</strong> <span style="color:#ffffff !important;">{sim_co2e_grams:.0f}g CO2 equivalent</span>
+    🌍 <strong style="color:#ffffff !important;">{t(lang, "t3_kiosk_carbon")}</strong> <span style="color:#ffffff !important;">{sim_co2e_grams:.0f} {t(lang, "t3_kiosk_co2")}</span>
   </div>
   <div style="color:#ffffff !important;margin-bottom:12px;">
-    🏆 <strong style="color:#ffffff !important;">Your block ({sim_hostel_block}):</strong> <span class="kiosk-highlight" style="color:#a3e635 !important;font-weight:700;">{sim_block_msg}</span>
+    🏆 <strong style="color:#ffffff !important;">{t(lang, "t3_kiosk_block")} ({sim_block_disp}):</strong> <span class="kiosk-highlight" style="color:#a3e635 !important;font-weight:700;">{sim_block_msg}</span>
   </div>
   <div style="background:rgba(255,255,255,.12);border-radius:10px;padding:12px 16px;color:#ffffff !important;font-size:13px;border-left:3px solid #ffd54f;">
-    💡 <strong style="color:#ffffff !important;">Tip:</strong> <span style="color:#ffffff !important;">Take only what you can finish. Second helpings are always available!</span>
+    💡 <strong style="color:#ffffff !important;">{t(lang, "t3_kiosk_tip_lbl")}</strong> <span style="color:#ffffff !important;">{t(lang, "t3_kiosk_tip")}</span>
   </div>
 </div>
 """, unsafe_allow_html=True)
 
     with col_b2:
-        st.markdown('<div class="step-pill">What Happens to the Plate Waste?</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="step-pill">{t(lang, "t3_right_hdr")}</div>', unsafe_allow_html=True)
 
-        # Assumptions: 15% dry-weight yield from PTC dehydrator (pre-compost biomass,
-        # pending curing and NPK testing before use as soil conditioner);
-        # GHG factor 1.9 kg CO2e/kg food waste to landfill (IPCC AR5 Tier 1);
-        # water embedded 760 L/kg (avg Indian staple crop, Mekonnen & Hoekstra 2011).
-        # All figures are modelled for a single campus - label as estimates.
         cum_daily_waste_kg = (sim_daily_diners * sim_waste_grams) / 1000.0
-        compost_yield_kg   = cum_daily_waste_kg * 0.15   # 15% dry-weight yield
-        annual_compost_kg  = compost_yield_kg * 240       # 240 operating days/yr
-        methane_avoided_kg = cum_daily_waste_kg * 1.9    # IPCC Tier 1 landfill factor
+        compost_yield_kg   = cum_daily_waste_kg * 0.15
+        annual_compost_kg  = compost_yield_kg * 240
+        methane_avoided_kg = cum_daily_waste_kg * 1.9
 
         k1, k2 = st.columns(2)
-        k1.metric("Plate Waste Per Day",               f"{cum_daily_waste_kg:.1f} kg")
-        k2.metric("Dry Biomass Made Per Day",          f"{compost_yield_kg:.1f} kg",        delta="From this waste")
+        k1.metric(t(lang, "t3_m1"), f"{cum_daily_waste_kg:.1f} kg")
+        k2.metric(t(lang, "t3_m2"), f"{compost_yield_kg:.1f} kg", delta=t(lang, "t3_m2_d"))
         k3, k4 = st.columns(2)
-        k3.metric("Dry Biomass Per Year (Modelled)",   f"{annual_compost_kg:,.0f} kg",      delta="Pending NPK testing")
-        k4.metric("Emissions Avoided (Modelled)",      f"{methane_avoided_kg:.1f} kg CO2e", delta="Zero landfill")
+        k3.metric(t(lang, "t3_m3"), f"{annual_compost_kg:,.0f} kg", delta=t(lang, "t3_m3_d"))
+        k4.metric(t(lang, "t3_m4"), f"{methane_avoided_kg:.1f} kg CO2e", delta=t(lang, "t3_m4_d"))
 
         st.write("---")
-        st.caption(
-            f"Modelled estimates - {int(sim_daily_diners)}-diner hall, 240 operating days/year. "
-            "Output is dry pre-compost biomass from PTC dehydrator; "
-            "NPK values and suitability as soil conditioner require curing and lab testing. "
-            "GHG factor: 1.9 kg CO2e/kg food waste avoided to landfill (IPCC AR5 Tier 1). "
-            "Water factor: 760 L/kg embedded water (Mekonnen & Hoekstra 2011). "
-            "Kiosk screen uses 2.3 kg CO2e/kg (lifecycle production estimate, different boundary)."
-        )
-        st.markdown("#### How Plate Waste Becomes Soil Conditioner - 5 Steps")
+        st.caption(t(lang, "t3_caption").format(diners=int(sim_daily_diners)))
+        st.markdown(t(lang, "t3_steps_hdr"))
         steps_html = "".join([
             f'<div style="display:flex;gap:12px;margin-bottom:10px;">'
             f'<div style="background:#2e7d32;color:white;border-radius:50%;width:26px;height:26px;'
             f'display:flex;align-items:center;justify-content:center;font-weight:700;font-size:12px;flex-shrink:0;">{n}</div>'
             f'<div style="font-size:13px;color:#333;">{txt}</div></div>'
-            for n, txt in [
-                (1, "<strong>Shred:</strong> Scraps are broken into small pieces for fast decomposition."),
-                (2, "<strong>Heat:</strong> Temperature rises to 55-65°C, reducing pathogens significantly."),
-                (3, "<strong>Airflow:</strong> A fan and carbon filter keep oxygen flowing and remove odours."),
-                (4, "<strong>Harvest:</strong> In 12-24 hours, scraps become dry pre-compost biomass (pending curing and NPK lab testing before use as soil conditioner)."),
-                (5, "<strong>Zero Landfill:</strong> 100% processed on-site. Nothing sent to city garbage."),
-            ]
+            for n, txt in enumerate(t(lang, "t3_steps"), 1)
         ])
         st.markdown(f'<div style="background:white;border-radius:12px;padding:16px 18px;border:1px solid #e0e8e0;">{steps_html}</div>', unsafe_allow_html=True)
 
-        st.markdown('<div class="step-pill" style="margin-top:18px;">📡 Simulate an ESP32 Kiosk Weigh-In</div>', unsafe_allow_html=True)
-        st.caption("This shows the JSON payload an ESP32-based kiosk would send to the server when a student places their tray.")
-        if st.button("🔌 Generate Sample ESP32 Payload", key="btn_esp32"):
+        st.markdown(f'<div class="step-pill" style="margin-top:18px;">{t(lang, "t3_esp_hdr")}</div>', unsafe_allow_html=True)
+        st.caption(t(lang, "t3_esp_cap"))
+        if st.button(t(lang, "t3_esp_btn"), key="btn_esp32"):
             import json as _json
             _ts = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
             _payload = {
@@ -1583,131 +1557,118 @@ with tab3:
                 }
             }
             st.code(_json.dumps(_payload, indent=2), language="json")
-            st.caption("In a live deployment, this payload would be sent via HTTPS POST to the Anna-Setu API server (api_server.py).")
+            st.caption(t(lang, "t3_esp_note"))
 
 # =============================================================================
 # TAB 4 - ASK A FOOD SAFETY QUESTION
 # =============================================================================
 with tab4:
-    st.markdown("""
+    st.markdown(f"""
 <div class="section-card" style="background:#e8eaf6;border-left:4px solid #3949ab;">
-  <strong>How to use:</strong> Type any question about food safety in plain English.
-  Answers are assembled from keyword-matched clauses in the embedded rule base - not generated by an LLM.
-  Safety verdicts always come from the deterministic rule engine, not this Q&amp;A module.
+  {t(lang, "t4_howto")}
 </div>
 """, unsafe_allow_html=True)
+
+    if "t4_query_input" not in st.session_state:
+        st.session_state.t4_query_input = t("en", "t4_q_default")
+        st.session_state.t4_last_lang = "en"
+    elif st.session_state.get("t4_last_lang") != lang:
+        # Update default sample prompt if it still matches another language's default
+        _all_defaults = {t(lc, "t4_q_default") for lc in LANG_CODES}
+        if st.session_state.t4_query_input in _all_defaults:
+            st.session_state.t4_query_input = t(lang, "t4_q_default")
+        st.session_state.t4_last_lang = lang
+
+    st.markdown(f"**{t(lang, 't4_quick_hdr')}**")
+    _qq_cols = st.columns(2)
+    for idx, qq in enumerate(t(lang, "t4_quick_qs")):
+        with _qq_cols[idx % 2]:
+            if st.button(f"💬 {qq}", key=f"t4_qq_{lang}_{idx}", use_container_width=True):
+                st.session_state.t4_query_input = qq
+                st.rerun()
 
     c_q1, c_q2 = st.columns([3, 1])
     with c_q1:
         qa_query = st.text_input(
-            "Your Question",
-            value="Can I donate cooked paneer curry after 3 hours at room temperature?",
-            placeholder="e.g. How long can rice stay out before it becomes unsafe?"
+            t(lang, "t4_q_lbl"),
+            placeholder=t(lang, "t4_q_ph"),
+            key="t4_query_input",
         )
     with c_q2:
         qa_filter = st.selectbox(
-            "Filter by Rule Source",
-            ["All Rules", "FSSAI Regulations Only", "Lucknow Nagar Nigam Rules Only"]
+            t(lang, "t4_filter_lbl"),
+            options=QA_FILTER_KEYS,
+            format_func=lambda f: t_opt(lang, "opt_qa_filters", f),
+            key="t4_filter_sb",
         )
 
-    if st.button("🔍 Get Answer", type="primary"):
+    if st.button(t(lang, "t4_btn"), type="primary"):
         filter_source = None
         if qa_filter == "FSSAI Regulations Only":
             filter_source = "FSSAI"
         elif qa_filter == "Lucknow Nagar Nigam Rules Only":
             filter_source = "LUCKNOW_NAGAR_NIGAM"
 
-        qa_result = pipeline.ask_regulations(query=qa_query, top_k=3, filter_source=filter_source)
+        bridged_query = bridge_query_to_english(qa_query, lang)
+        qa_result = pipeline.ask_regulations(query=bridged_query, top_k=3, filter_source=filter_source)
         st.markdown(qa_result.get("synthesized_answer", ""))
         st.write("---")
-        with st.expander("📚 Rules Used to Answer This Question", expanded=True):
+        with st.expander(t(lang, "t4_rules_exp"), expanded=True):
             for idx, clause in enumerate(qa_result.get("retrieved_clauses", []), 1):
                 st.markdown(f"### {idx}. [{clause.get('id')}] {clause.get('title')}")
                 st.caption(
-                    f"**Source:** {clause.get('source_authority')} | "
-                    f"**Rule:** `{clause.get('clause')}` | "
-                    f"**Match Score:** `{clause.get('relevance_score', 0):.3f}`"
+                    f"**{t(lang, 't4_source_lbl')}:** {clause.get('source_authority')} | "
+                    f"**{t(lang, 't4_rule_lbl')}:** `{clause.get('clause')}` | "
+                    f"**{t(lang, 't4_score_lbl')}:** `{clause.get('relevance_score', 0):.3f}`"
                 )
                 st.info(clause.get("text"))
-                st.caption(f"Keywords: `{'`, `'.join(clause.get('keywords', []))}`")
+                st.caption(f"{t(lang, 't4_kw_lbl')}: `{'`, `'.join(clause.get('keywords', []))}`")
 
 # =============================================================================
 # TAB 5 - FOOD SAFETY RULES GUIDE
 # =============================================================================
 with tab5:
-    st.markdown("""
+    st.markdown(f"""
 <div class="section-card" style="background:#f1f8f1;border-left:4px solid #2e7d32;">
-  Anna-Setu draws on two sets of rules. Here is what they mean in plain language.
+  {t(lang, "t5_intro")}
 </div>
 """, unsafe_allow_html=True)
 
     col_r1, col_r2 = st.columns(2, gap="large")
 
     with col_r1:
-        st.markdown("### 🇮🇳 National Food Safety Rules")
-        st.caption("Source: FSSAI Food Safety and Standards (Recovery and Distribution of Surplus Food) Regulations, 2019")
+        st.markdown(t(lang, "t5_left_hdr"))
+        st.caption(t(lang, "t5_left_cap"))
         with st.container(border=True):
-            st.markdown("**🌡️ The Danger Zone**")
-            st.markdown(
-                "Food left between **5°C and 65°C** allows bacteria to grow very quickly. "
-                "Always keep food colder than 5°C (fridge) or hotter than 65°C (hot-holding equipment)."
-            )
+            st.markdown(t(lang, "t5_danger_hdr"))
+            st.markdown(t(lang, "t5_danger_body"))
         with st.container(border=True):
-            st.markdown("**⏱️ Time Limits (Engineering Estimates)**")
-            st.caption("Category time limits in this app are engineering safety estimates derived from FSSAI Regulation 4 principles. Verify against the gazette text for your specific food type.")
-            st.markdown("""
-| Time Since Cooking | What You Can Do |
-|---|---|
-| Less than 2 hours | ✅ Safe to donate, chill, or reheat |
-| 2 to 4 hours | ⚠️ Safe only if the shelter eats it right away |
-| More than 4 hours | 🚫 Not safe for people - must go to compost |
-""")
+            st.markdown(t(lang, "t5_limits_hdr"))
+            st.caption(t(lang, "t5_limits_cap"))
+            st.markdown(t(lang, "t5_limits_tbl"))
         with st.container(border=True):
-            st.markdown("**❌ What CANNOT Be Donated**")
-            st.error("Food left on a diner's plate (plate waste / customer leftovers)", icon="🚫")
-            st.error("Cut salads, sliced fruits, or open chutneys held at room temperature for more than 2 hours", icon="🚫")
+            st.markdown(t(lang, "t5_banned_hdr"))
+            st.error(t(lang, "t5_banned_1"), icon="🚫")
+            st.error(t(lang, "t5_banned_2"), icon="🚫")
         with st.container(border=True):
-            st.markdown("**⚖️ Are Donors Protected by Law?**")
-            st.success(
-                "The FSSAI Surplus Food Regulations 2019 aim to protect donors acting in good faith. "
-                "Confirm the exact protection with the published gazette text before relying on it legally. "
-                "The mess manager remains accountable as the FBO under their own Food Safety Management System.", icon="✅"
-            )
+            st.markdown(t(lang, "t5_law_hdr"))
+            st.success(t(lang, "t5_law_body"), icon="✅")
         with st.container(border=True):
-            st.markdown("**📋 Record Keeping (Schedule II fields)**")
-            st.info(
-                "Every donation must be logged per Schedule II: donor name, distribution org, "
-                "donation date, product, batch number, manufacture date, best-before date, "
-                "quantity, food temperature, distribution area, and distribution date. "
-                "Also add recipient FSSAI registration. Records kept for 1 year.", icon="📋"
-            )
+            st.markdown(t(lang, "t5_rec_hdr"))
+            st.info(t(lang, "t5_rec_body"), icon="📋")
 
     with col_r2:
-        st.markdown("### 🏙️ Lucknow Nagar Nigam (LNN) Guidelines")
-        st.caption("Note: LNN clauses below are engineering assumptions based on municipal solid-waste bye-laws and standard food-safety transit practice. Verify exact section numbers and penalty ranges against published LNN gazette text before citing in official filings.")
+        st.markdown(t(lang, "t5_right_hdr"))
+        st.caption(t(lang, "t5_right_cap"))
         with st.container(border=True):
-            st.markdown("**🚗 Maximum Delivery Time (Engineering Estimate)**")
-            st.markdown(
-                "Food in transit should reach the shelter within **45 minutes** given Lucknow "
-                "traffic and summer temperatures. Insulated containers required for longer routes. "
-                "_Source: engineering estimate based on FSSAI ambient time limits and local conditions._"
-            )
+            st.markdown(t(lang, "t5_transit_hdr"))
+            st.markdown(t(lang, "t5_transit_body"))
         with st.container(border=True):
-            st.markdown("**🚮 No Dumping in Garbage Bins**")
-            st.error(
-                "Municipal solid-waste rules prohibit dumping commercial organic waste in city bins. "
-                "Penalty ranges cited are illustrative - confirm current amounts from LNN notifications.", icon="⚠️"
-            )
+            st.markdown(t(lang, "t5_dump_hdr"))
+            st.error(t(lang, "t5_dump_body"), icon="⚠️")
         with st.container(border=True):
-            st.markdown("**♻️ Expired Food Must Be Composted**")
-            st.warning(
-                "Food that is past its safe window must **never** go into mixed garbage. "
-                "It must be separated as green wet waste and sent to campus composting or the "
-                "city biomethanation facility.", icon="🌿"
-            )
+            st.markdown(t(lang, "t5_compost_hdr"))
+            st.warning(t(lang, "t5_compost_body"), icon="🌿")
         with st.container(border=True):
-            st.markdown("**🏫 Gate Clearance for Food Vehicles**")
-            st.info(
-                "Campus security must check and log all food rescue vehicles leaving the campus "
-                "with an Anna-Setu digital gate pass.", icon="🔖"
-            )
+            st.markdown(t(lang, "t5_gate_hdr"))
+            st.info(t(lang, "t5_gate_body"), icon="🔖")
