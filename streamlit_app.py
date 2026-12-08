@@ -8,7 +8,10 @@ import streamlit as st
 import pandas as pd
 import altair as alt
 import base64
+import json
 import os
+import urllib.parse
+import urllib.request
 from datetime import datetime
 from rag.pipeline import AnnaSetuRAGPipeline
 from analytics_engine import (
@@ -628,6 +631,24 @@ span[data-baseweb="tag"] svg {
 .stDownloadButton button * {
     color: #0d4a22 !important;
 }
+a[data-testid="stBaseLinkButton-primary"],
+a[data-testid="stLinkButton-primary"],
+[data-testid="stLinkButton"] a[kind="primary"] {
+    background: linear-gradient(135deg, #1a7a3c, #2a9d50) !important;
+    background-color: #1a7a3c !important;
+    border: none !important;
+    color: #ffffff !important;
+    font-weight: 700 !important;
+    padding: 10px 24px !important;
+    border-radius: 999px !important;
+    box-shadow: 0 3px 12px rgba(26,122,60,.35) !important;
+    text-decoration: none !important;
+}
+a[data-testid="stBaseLinkButton-primary"] *,
+a[data-testid="stLinkButton-primary"] *,
+[data-testid="stLinkButton"] a[kind="primary"] * {
+    color: #ffffff !important;
+}
 
 /* ── Sidebar ── */
 [data-testid="stSidebar"] { background: rgba(13,74,34,.92) !important; }
@@ -1188,6 +1209,7 @@ with tab1:
         st.markdown(t(lang, "t1_results_hdr"))
         if run_button:
             if _time_error:
+                st.session_state.pop("t1_last_res", None)
                 st.error(t(lang, "t1_err_fix_times"), icon="⚠️")
             else:
                 _shelter_display = (
@@ -1195,7 +1217,7 @@ with tab1:
                     if sync_data
                     else "Auto-Match Closest Verified Shelter (Recommended)"
                 )
-                res = pipeline.evaluate_surplus(
+                _computed_res = pipeline.evaluate_surplus(
                     item=item_input, servings=int(servings_input), category_key=category_key,
                     time_prepared=time_prep_input, assessment_time=time_assess_input,
                     storage_condition=storage_key, origin_zone=origin_zone_id,
@@ -1203,90 +1225,167 @@ with tab1:
                     pickup_location=pickup_loc_input, facility_place=facility_input,
                     meal_type=meal_type_choice, measured_temp_celsius=temp_c_val
                 )
-                eval_data = res["evaluation"]
-                timeline  = eval_data["timeline"]
-                status    = eval_data["status"]
+                st.session_state.t1_last_res = {
+                    "res": _computed_res,
+                    "item": item_input,
+                    "servings": int(servings_input),
+                    "time_prepared": time_prep_input,
+                    "pickup_loc": pickup_loc_input,
+                    "facility": facility_input,
+                }
 
-                _shelter_obj = res.get("shelter_details") or {}
-                _shelter_cap = _shelter_obj.get("capacity_servings", 0) if _shelter_obj else 0
-                if _shelter_cap and int(servings_input) > _shelter_cap and status != "NON_COMPLIANT_REJECTED":
-                    st.warning(
-                        t(lang, "t1_cap_warn").format(
-                            servings=int(servings_input),
-                            name=_shelter_obj.get("name", "this shelter"),
-                            cap=_shelter_cap,
-                        ),
-                        icon="🏠",
-                    )
+        _saved = st.session_state.get("t1_last_res")
+        if _saved and not _time_error:
+            res = _saved["res"]
+            eval_data = res["evaluation"]
+            timeline  = eval_data["timeline"]
+            status    = eval_data["status"]
 
-                safe_until = timeline.get("safe_pickup_by", "N/A")
-                _remaining = timeline.get("max_allowed_minutes", 240) - timeline.get("total_exposure_minutes", 0)
-                _loc_badge = localize_verdict_badge(status, eval_data["badge"], lang)
+            _shelter_obj = res.get("shelter_details") or {}
+            _shelter_cap = _shelter_obj.get("capacity_servings", 0) if _shelter_obj else 0
+            if _shelter_cap and _saved["servings"] > _shelter_cap and status != "NON_COMPLIANT_REJECTED":
+                st.warning(
+                    t(lang, "t1_cap_warn").format(
+                        servings=_saved["servings"],
+                        name=_shelter_obj.get("name", "this shelter"),
+                        cap=_shelter_cap,
+                    ),
+                    icon="🏠",
+                )
 
-                if status == "COMPLIANT_SAFE":
-                    st.markdown(f"""
+            safe_until = timeline.get("safe_pickup_by", "N/A")
+            _remaining = timeline.get("max_allowed_minutes", 240) - timeline.get("total_exposure_minutes", 0)
+            _loc_badge = localize_verdict_badge(status, eval_data["badge"], lang)
+
+            if status == "COMPLIANT_SAFE":
+                st.markdown(f"""
 <div style="background:#1b5e20;border-radius:16px;padding:20px 24px;margin-bottom:16px;text-align:center;">
   <div style="font-size:22px;font-weight:800;color:#ffffff;">{_loc_badge}</div>
   <div style="font-size:14px;color:#a5d6a7;margin-top:6px;">{t(lang, "t1_safe_until")} <strong style="color:#ffffff;">{safe_until}</strong> &nbsp;·&nbsp; <strong style="color:#ffffff;">{_remaining} {t(lang, "t1_min_rem")}</strong></div>
   <div style="font-size:13px;color:#c8e6c9;margin-top:8px;">{eval_data['reason']}</div>
 </div>""", unsafe_allow_html=True)
-                elif status == "COMPLIANT_URGENT":
-                    st.markdown(f"""
+            elif status == "COMPLIANT_URGENT":
+                st.markdown(f"""
 <div style="background:#e65100;border-radius:16px;padding:20px 24px;margin-bottom:16px;text-align:center;">
   <div style="font-size:22px;font-weight:800;color:#ffffff;">{_loc_badge}</div>
   <div style="font-size:14px;color:#ffe0b2;margin-top:6px;">{t(lang, "t1_act_now")} <strong style="color:#ffffff;">{safe_until}</strong> &nbsp;·&nbsp; <strong style="color:#ffffff;">{_remaining} {t(lang, "t1_min_rem")}</strong></div>
   <div style="font-size:13px;color:#ffccbc;margin-top:8px;">{eval_data['reason']}</div>
 </div>""", unsafe_allow_html=True)
-                else:
-                    st.markdown(f"""
+            else:
+                st.markdown(f"""
 <div style="background:#b71c1c;border-radius:16px;padding:20px 24px;margin-bottom:16px;text-align:center;">
   <div style="font-size:22px;font-weight:800;color:#ffffff;">{_loc_badge}</div>
   <div style="font-size:14px;color:#ffcdd2;margin-top:6px;">{t(lang, "t1_no_shelter")}</div>
   <div style="font-size:13px;color:#ef9a9a;margin-top:8px;">{eval_data['reason']}</div>
 </div>""", unsafe_allow_html=True)
 
-                if eval_data.get("temp_summary") and eval_data["temp_summary"] != "NOT MEASURED":
-                    st.warning(f"{t(lang, 't1_temp_lbl')} {eval_data['temp_summary']}")
+            if eval_data.get("temp_summary") and eval_data["temp_summary"] != "NOT MEASURED":
+                st.warning(f"{t(lang, 't1_temp_lbl')} {eval_data['temp_summary']}")
 
-                _u = t(lang, "t1_m_unit")
-                m1, m2, m3, m4 = st.columns(4)
-                m1.metric(t(lang, "t1_m_elapsed"),   f"{timeline['elapsed_minutes']} {_u}")
-                m2.metric(t(lang, "t1_m_delivery"),  f"{timeline['transit_minutes']} {_u}")
-                m3.metric(t(lang, "t1_m_total"),     f"{timeline['total_exposure_minutes']} {_u}")
-                m4.metric(
-                    t(lang, "t1_m_remaining"),
-                    f"{_remaining} {_u}",
-                    help=f"{timeline.get('max_allowed_minutes',240)} - {timeline['total_exposure_minutes']} = {_remaining} {_u}",
+            _u = t(lang, "t1_m_unit")
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric(t(lang, "t1_m_elapsed"),   f"{timeline['elapsed_minutes']} {_u}")
+            m2.metric(t(lang, "t1_m_delivery"),  f"{timeline['transit_minutes']} {_u}")
+            m3.metric(t(lang, "t1_m_total"),     f"{timeline['total_exposure_minutes']} {_u}")
+            m4.metric(
+                t(lang, "t1_m_remaining"),
+                f"{_remaining} {_u}",
+                help=f"{timeline.get('max_allowed_minutes',240)} - {timeline['total_exposure_minutes']} = {_remaining} {_u}",
+            )
+
+            _full_loc_str = f"{_saved['facility']} ({_saved['pickup_loc']})" if _saved['facility'] else _saved['pickup_loc']
+            _localized_wa = localize_whatsapp_alert(
+                raw_alert=res["broadcast_message"],
+                status=status,
+                shelter_name=_shelter_obj.get("name", eval_data["parameters"]["shelter"]),
+                item=_saved["item"],
+                servings=_saved["servings"],
+                time_prepared=_saved["time_prepared"],
+                safe_until=safe_until,
+                full_loc=_full_loc_str,
+                reason_en=eval_data["reason"],
+                action_en=eval_data["lnn_action"],
+                lang=lang,
+            )
+
+            with st.expander(t(lang, "t1_exp_wa"), expanded=True):
+                st.caption(t(lang, "t1_exp_wa_cap"))
+                _wa_phone_raw = st.text_input(
+                    t(lang, "t1_wa_phone"),
+                    value="",
+                    placeholder=t(lang, "t1_wa_phone_ph"),
+                    key="t1_wa_phone_input",
                 )
+                _digits = "".join(ch for ch in _wa_phone_raw if ch.isdigit())
+                if len(_digits) == 10:
+                    _digits = "91" + _digits
+                _encoded_msg = urllib.parse.quote(_localized_wa, safe="")
+                if _digits:
+                    _wa_url = f"https://wa.me/{_digits}?text={_encoded_msg}"
+                else:
+                    _wa_url = f"https://api.whatsapp.com/send?text={_encoded_msg}"
 
-                _full_loc_str = f"{facility_input} ({pickup_loc_input})" if facility_input else pickup_loc_input
-                _localized_wa = localize_whatsapp_alert(
-                    raw_alert=res["broadcast_message"],
-                    status=status,
-                    shelter_name=_shelter_obj.get("name", eval_data["parameters"]["shelter"]),
-                    item=item_input,
-                    servings=int(servings_input),
-                    time_prepared=time_prep_input,
-                    safe_until=safe_until,
-                    full_loc=_full_loc_str,
-                    reason_en=eval_data["reason"],
-                    action_en=eval_data["lnn_action"],
-                    lang=lang,
+                st.link_button(
+                    t(lang, "t1_wa_direct_btn"),
+                    url=_wa_url,
+                    type="primary",
+                    use_container_width=True,
                 )
+                st.caption(t(lang, "t1_wa_direct_note"))
 
-                with st.expander(t(lang, "t1_exp_wa"), expanded=True):
-                    st.caption(t(lang, "t1_exp_wa_cap"))
-                    st.code(_localized_wa, language="markdown")
+                st.write("---")
+                st.markdown(f"**{t(lang, 't1_wa_api_hdr')}**")
+                _default_wh = ""
+                try:
+                    _default_wh = st.secrets.get("WHATSAPP_WEBHOOK_URL", "")
+                except Exception:
+                    _default_wh = ""
+                _wh_url = st.text_input(
+                    t(lang, "t1_wa_webhook_lbl"),
+                    value=_default_wh,
+                    placeholder=t(lang, "t1_wa_webhook_ph"),
+                    key="t1_wa_webhook_input",
+                )
+                if st.button(t(lang, "t1_wa_api_btn"), key="t1_wa_api_btn_click", use_container_width=True):
+                    _api_payload = {
+                        "event": "anna_setu_whatsapp_dispatch",
+                        "timestamp": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                        "status": status,
+                        "shelter": _shelter_obj.get("name", eval_data["parameters"]["shelter"]),
+                        "food_item": _saved["item"],
+                        "servings": _saved["servings"],
+                        "safe_until_ist": safe_until,
+                        "recipient_phone": _digits or "COMMUNITY_GROUP_TARGET",
+                        "message": _localized_wa,
+                    }
+                    if _wh_url.strip().startswith(("http://", "https://")):
+                        try:
+                            _req = urllib.request.Request(
+                                _wh_url.strip(),
+                                data=json.dumps(_api_payload).encode("utf-8"),
+                                headers={"Content-Type": "application/json"},
+                                method="POST",
+                            )
+                            with urllib.request.urlopen(_req, timeout=8) as _resp:
+                                st.success(f"✅ Webhook Dispatch Sent! HTTP {_resp.getcode()}")
+                        except Exception as _wh_err:
+                            st.error(f"Webhook error: {_wh_err}")
+                    else:
+                        st.success(t(lang, "t1_wa_api_dryrun"))
+                        st.code(json.dumps(_api_payload, indent=2, ensure_ascii=False), language="json")
 
-                with st.expander(t(lang, "t1_exp_rules"), expanded=False):
-                    for rule in eval_data.get("retrieved_rules", []):
-                        st.markdown(f"**[{rule.get('id')}] {rule.get('clause')}**")
-                        st.info(f"\"{rule.get('text')}\"")
+                st.caption(t(lang, "t1_wa_preview_lbl"))
+                st.code(_localized_wa, language="markdown")
 
-                with st.expander(t(lang, "t1_exp_manifest"), expanded=False):
-                    st.markdown(t(lang, "t1_exp_manifest_note"))
-                    st.code(res["audit_manifest"], language="text")
-        else:
+            with st.expander(t(lang, "t1_exp_rules"), expanded=False):
+                for rule in eval_data.get("retrieved_rules", []):
+                    st.markdown(f"**[{rule.get('id')}] {rule.get('clause')}**")
+                    st.info(f"\"{rule.get('text')}\"")
+
+            with st.expander(t(lang, "t1_exp_manifest"), expanded=False):
+                st.markdown(t(lang, "t1_exp_manifest_note"))
+                st.code(res["audit_manifest"], language="text")
+        elif not run_button:
             _t1_cards_html = "".join([
                 f'<div style="background:#f4f9f5;border:1px solid #d8ebd9;border-radius:12px;padding:12px 14px;">'
                 f'<div style="font-size:12px;font-weight:700;color:#1a7a3c;margin-bottom:3px;">{ct}</div>'
