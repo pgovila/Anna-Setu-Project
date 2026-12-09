@@ -13,7 +13,7 @@ import json
 import os
 import urllib.parse
 import urllib.request
-from datetime import datetime, time as dt_time
+from datetime import datetime, time as dt_time, timedelta, timezone
 from rag.pipeline import AnnaSetuRAGPipeline
 from analytics_engine import (
     DINING_HALL_CONFIG,
@@ -1189,9 +1189,16 @@ def _render_tab1():
                     step=300,
                     key="t1_assess_time",
                 )
-            if st.button(t(lang, "t1_now_btn"), key="btn_t1_now", use_container_width=True):
-                st.session_state.t1_assess_time = datetime.now().time().replace(second=0, microsecond=0)
-                st.rerun()
+            def _set_assess_time_now():
+                _ist = timezone(timedelta(hours=5, minutes=30))
+                st.session_state.t1_assess_time = datetime.now(_ist).time().replace(second=0, microsecond=0)
+
+            st.button(
+                t(lang, "t1_now_btn"),
+                key="btn_t1_now",
+                on_click=_set_assess_time_now,
+                use_container_width=True,
+            )
 
             time_prep_input = _tp_obj.strftime("%H:%M") if _tp_obj else "12:30"
             time_assess_input = _ta_obj.strftime("%H:%M") if _ta_obj else "14:00"
