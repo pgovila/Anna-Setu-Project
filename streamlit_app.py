@@ -358,14 +358,14 @@ div.kiosk-screen .kiosk-subtext {
 }
 
 /* ── Hero stat chips ── */
-.hero-stats { display: flex; gap: 14px; margin-top: 16px; flex-wrap: wrap; }
+.hero-stats { display: flex; gap: 11px; margin-top: 14px; flex-wrap: wrap; }
 .hero-stat {
-    background: rgba(255,255,255,.18); border-radius: 16px;
-    padding: 10px 18px; text-align: center;
+    background: rgba(255,255,255,.18); border-radius: 14px;
+    padding: 9px 14px; text-align: center;
     border: 1px solid rgba(255,255,255,.25);
 }
-.hero-stat .num { font-size: 22px; font-weight: 800; display: block; color: #ffffff !important; }
-.hero-stat .lbl { font-size: 10px; opacity: .88; letter-spacing: .05em; color: #ffffff !important; }
+.hero-stat .num { font-size: 19px; font-weight: 800; display: block; color: #ffffff !important; }
+.hero-stat .lbl { font-size: 10px; opacity: .90; letter-spacing: .04em; color: #ffffff !important; }
 
 /* ── Section card ── */
 .section-card {
@@ -1027,10 +1027,11 @@ st.markdown(f"""
     </div>
   </div>
   <div class="hero-stats">
-    <div class="hero-stat"><span class="num">6+</span><span class="lbl">{t(lang, "stat_shelters")}</span></div>
-    <div class="hero-stat"><span class="num">10</span><span class="lbl">{t(lang, "stat_rules")}</span></div>
-    <div class="hero-stat"><span class="num">45 min</span><span class="lbl">{t(lang, "stat_transit")}</span></div>
-    <div class="hero-stat"><span class="num">24h</span><span class="lbl">{t(lang, "stat_compost")}</span></div>
+    <div class="hero-stat"><span class="num">4h / 2h</span><span class="lbl">{t(lang, "stat_shelters")}</span></div>
+    <div class="hero-stat"><span class="num">5°C - 65°C</span><span class="lbl">{t(lang, "stat_rules")}</span></div>
+    <div class="hero-stat"><span class="num">QR + PDF</span><span class="lbl">{t(lang, "stat_transit")}</span></div>
+    <div class="hero-stat"><span class="num">1-Click</span><span class="lbl">{t(lang, "stat_compost")}</span></div>
+    <div class="hero-stat"><span class="num">6</span><span class="lbl">{t(lang, "stat_langs")}</span></div>
   </div>
 </div>
 """, unsafe_allow_html=True)
