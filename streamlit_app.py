@@ -1363,6 +1363,7 @@ def _render_tab1():
                     "destination": _matched_name,
                     "transit_min": _computed_res["evaluation"]["timeline"].get("transit_minutes", 0),
                 })
+                st.rerun()
 
         _saved = st.session_state.get("t1_last_res")
         if _saved and not _time_error:
@@ -1610,7 +1611,7 @@ def _render_tab1():
                 st.pydeck_chart(_deck, use_container_width=True)
 
             with st.expander(t(lang, "t1_qr_exp"), expanded=False):
-                _qr_col, _pdf_col = st.columns([1, 2])
+                _qr_col, _pdf_col = st.columns([1.15, 1.85], gap="medium")
                 _qr_shelter = _shelter_obj.get("name", eval_data["parameters"]["shelter"])
                 _qr_bytes = generate_gate_pass_qr(
                     batch_id=_batch_id,
@@ -1622,27 +1623,33 @@ def _render_tab1():
                     pickup_loc=_saved["pickup_loc"],
                 )
                 with _qr_col:
-                    st.image(_qr_bytes, width=155, caption=f"Gate Pass: {_batch_id}")
+                    st.image(_qr_bytes, use_container_width=True)
+                    st.markdown(
+                        f'<div style="text-align:center;font-size:11.5px;font-weight:700;color:#1a472a;">'
+                        f'Gate Pass: {_batch_id}</div>',
+                        unsafe_allow_html=True,
+                    )
                 with _pdf_col:
                     st.markdown(f"**Batch ID:** `{_batch_id}`")
                     st.markdown(f"**Safe Until:** `{safe_until} IST`")
+                    st.markdown(f"**Destination:** {_qr_shelter}")
                     st.markdown(f"**Shelter FSSAI:** `{_shelter_obj.get('fssai_reg_status', 'Verified')}`")
-                    _pdf_bytes = generate_schedule_ii_pdf(
-                        batch_id=_batch_id,
-                        eval_data=eval_data,
-                        facility=_saved["facility"],
-                        meal_type=_saved.get("meal_type", "Lunch"),
-                        pickup_loc=_saved["pickup_loc"],
-                        qr_png_bytes=_qr_bytes,
-                    )
-                    st.download_button(
-                        t(lang, "t1_pdf_btn"),
-                        data=_pdf_bytes,
-                        file_name=f"AnnaSetu_{_batch_id}.pdf",
-                        mime="application/pdf",
-                        use_container_width=True,
-                        key="btn_dl_schedule_pdf",
-                    )
+                _pdf_bytes = generate_schedule_ii_pdf(
+                    batch_id=_batch_id,
+                    eval_data=eval_data,
+                    facility=_saved["facility"],
+                    meal_type=_saved.get("meal_type", "Lunch"),
+                    pickup_loc=_saved["pickup_loc"],
+                    qr_png_bytes=_qr_bytes,
+                )
+                st.download_button(
+                    t(lang, "t1_pdf_btn"),
+                    data=_pdf_bytes,
+                    file_name=f"AnnaSetu_{_batch_id}.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                    key="btn_dl_schedule_pdf",
+                )
 
             with st.expander(t(lang, "t1_exp_manifest"), expanded=False):
                 st.markdown(t(lang, "t1_exp_manifest_note"))
